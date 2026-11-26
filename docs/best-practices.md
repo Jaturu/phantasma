@@ -52,8 +52,8 @@ phantasma is password-based SSO for an app that has no SSO of its own, so its sa
   Risk if not: if it is shared with a person, their mistakes or lockouts break provisioning. If it leaks, the holder can create admins with any custom role and remove managed accounts.
 - Do: leave `sso-` accounts to phantasma. Do not edit their passwords or usernames by hand, and give hand-made admins names without the prefix.
   Risk if not: a changed password locks that account after 5 sign-ins, and a hand-made account with the prefix can be deleted at the next reconcile.
-- Do: keep one break-glass local admin outside phantasma, reachable only through `kubectl port-forward`, and rotate its password after each use.
-  Risk if not: an outage of the identity provider, the gateway or phantasma locks everyone out. Break-glass is a deliberate backdoor, so limit it to people who already hold cluster admin rights.
+- Optional: keep one emergency local admin outside phantasma, reachable only through `kubectl port-forward`, and rotate its password after each use.
+  Trade-off: without it, an outage of the identity provider, the gateway or phantasma locks everyone out until it is fixed. With it, you keep a deliberate backdoor that many security policies do not allow. If you keep one, limit it to people who already hold cluster admin rights.
 
 ## Password storage
 

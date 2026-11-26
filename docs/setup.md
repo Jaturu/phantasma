@@ -30,7 +30,7 @@ phantasma works with any OpenID Connect provider that can put group or role name
 
 2. In the UniFi OS console, open Admins & Users (people icon at the bottom of the left sidebar) and choose Create New.
 3. Turn on Restrict to Local Access Only. Use a username matching the person, for example `alice`, paste the generated password, and pick the role they need.
-4. Keep one separate local admin as break-glass. It is not listed in `ACCOUNTS_FILE` and is reached only through `kubectl port-forward` when everything else is down.
+4. Optionally, keep one separate local admin for emergencies. It is not listed in `ACCOUNTS_FILE` and is reached only through `kubectl port-forward` when everything else is down. Whether to keep one depends on your security policy. See [Best practices](best-practices.md#accounts-phantasma-uses).
 
 ## Step 2: Configure your identity provider (authentik example)
 
@@ -373,7 +373,7 @@ This step uses authentik's outpost as the forward-auth service. With another ser
 | Calling phantasma from another pod | Refused during the TLS handshake |
 | `curl -k https://<LoadBalancer IP>/` | No answer on 443 |
 | Devices inform and adopt | Unchanged, on 8080 |
-| Break-glass admin through `kubectl -n unifi port-forward svc/unifi-unifi-os-server-webui 8443:443` | Normal UniFi login works |
+| Emergency admin, if you kept one, through `kubectl -n unifi port-forward svc/unifi-unifi-os-server-webui 8443:443` | Normal UniFi login works |
 
 phantasma logs one JSON line per sign-in with `signed in`, the email and the UniFi username. It never logs passwords, tokens or cookies.
 
@@ -429,6 +429,6 @@ Leave `PASSWORD_SOURCE=files` until Vault or OpenBao is running. With `PASSWORD_
 
 5. Sign in once through `/sso/` and check Vault's audit log for the read of `secret/data/phantasma/<username>`.
 
-If Vault is sealed or unreachable, sign-in through `/sso/` fails until it is back. The break-glass admin does not depend on Vault.
+If Vault is sealed or unreachable, sign-in through `/sso/` fails until it is back.
 
 The optional next step is [automatic accounts](automatic-accounts.md).

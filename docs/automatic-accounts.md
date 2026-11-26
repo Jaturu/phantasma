@@ -204,7 +204,7 @@ The person making the change does it from the owner account in Admins & Users. T
    | They sign in again | No new account, same username |
    | Remove them from the group in your identity provider | Within `RECONCILE_INTERVAL` the log shows `removed UniFi account` and the account is gone |
    | Move someone to another mapped group | At their next sign-in, or within `RECONCILE_INTERVAL`, the log shows `changed UniFi role` and their UniFi groups follow |
-   | Owner, provisioner and break-glass admins | Untouched |
+   | Owner, provisioner and hand-made admins | Untouched |
 
 ## Losing the password store
 
