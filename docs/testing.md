@@ -21,6 +21,7 @@ The end-to-end suite takes about 10 minutes of runner time, so even code changes
 | Release tags | Every pushed tag starting with `v` runs it, so a release is always tested |
 | A pull request | Add the label `run-e2e`. It then runs on that pull request's pushes until the label is removed |
 | Weekly | Set the repository variable `E2E_WEEKLY` to `true` to test the newest UniFi OS Server image every Monday |
+| A new UniFi OS Server image | The UniFi OS Server check workflow looks for a new `ghcr.io/jaturu/unifi-os-server` version every day. When the newest phantasma release has not been tested against it, the suite runs, a pass opens a pull request for [UniFi OS Server compatibility](compatibility.md) and a failure opens an issue |
 
 Repository variables are under Settings, Secrets and variables, Actions, Variables. The workflow still starts on other pushes, but its job is skipped before a runner starts, so it costs nothing. To require a person's approval before each run, add a GitHub environment with required reviewers and reference it from the job. On private repositories that needs a paid GitHub plan.
 

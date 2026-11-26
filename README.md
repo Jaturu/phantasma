@@ -16,6 +16,7 @@ This is password-based SSO. phantasma holds one UniFi password per person and us
 - [Adding and removing people](docs/people.md)
 - [Troubleshooting](docs/troubleshooting.md)
 - [UniFi behavior to know](docs/unifi-behavior.md)
+- [UniFi OS Server compatibility](docs/compatibility.md)
 - [Development](docs/development.md)
 - [Testing](docs/testing.md)
 - [Supply chain](docs/supply-chain.md)

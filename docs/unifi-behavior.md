@@ -1,6 +1,6 @@
 # UniFi behavior to know
 
-This behavior was observed on UniFi OS Server 5.1.42 and may change between releases.
+This behavior was observed on UniFi OS Server 5.1.42 and may change between releases. [UniFi OS Server compatibility](compatibility.md) lists the versions each phantasma release has passed the end-to-end suite against.
 
 - `POST /api/auth/login` locks an account after 5 wrong passwords and answers 429. The lock is per account, held in memory by UniFi's login service, and outlasted 30 minutes of retries. Restarting that service clears it.
 - About 5 successful logins per account in one minute also return 429 for the rest of that minute.
