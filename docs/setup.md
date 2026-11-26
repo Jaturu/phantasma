@@ -18,7 +18,7 @@ phantasma works with any OpenID Connect provider that can put group or role name
 - An OIDC identity provider that can put group or role names in the ID token, and a forward-auth service for the gate. The examples use authentik and its Kubernetes outpost. See [Other identity providers and gateways](#other-identity-providers-and-gateways).
 - cert-manager with a ClusterIssuer for your private CA.
 - A way to keep secrets out of Git in plain text, such as sops.
-- The image `ghcr.io/jaturu/phantasma`. While the package is private, add an `imagePullSecrets` entry with a token that has `read:packages`.
+- The image `ghcr.io/jaturu/phantasma`.
 
 ## Step 1: Create a UniFi account per person
 
