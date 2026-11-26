@@ -79,7 +79,7 @@ phantasma is password-based SSO for an app that has no SSO of its own, so its sa
 ## Upgrades and operations
 
 - Do: test each new UniFi OS Server version on a disposable instance with the live tests (see Development) before upgrading.
-  Risk if not: phantasma relies on UniFi APIs that Ubiquiti does not document. A change can stop provisioning or sign-in. It shows up as errors in the log, not as a security hole, but nobody can sign in until it is fixed.
+  Risk if not: phantasma relies on UniFi's internal APIs, which can change between releases. A change can stop provisioning or sign-in. It shows up as errors in the log, not as a security hole, but nobody can sign in until it is fixed.
 - Do: run one replica.
   Risk if not: two replicas can create the same account at once, and the one that loses removes the stored password. The next sign-in repairs it, but that sign-in fails first.
 - Do: pin the phantasma image to a version or digest, not a moving tag.
