@@ -439,4 +439,4 @@ Leave `PASSWORD_SOURCE=files` until Vault or OpenBao is running. With `PASSWORD_
 
 If Vault is sealed or unreachable, sign-in through `/sso/` fails until it is back.
 
-To move a setup with hand-made accounts to automatic accounts, follow [Automatic accounts](automatic-accounts.md).
+With automatic accounts, finish with the remaining steps in [Automatic accounts](automatic-accounts.md).
