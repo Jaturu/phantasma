@@ -11,6 +11,16 @@ phantasma works with any OpenID Connect provider that can put group or role name
 | `private-root-ca` | ConfigMap in `unifi` holding that CA as `ca.crt` |
 | `my-gateway` | Gateway resource in `envoy-gateway-system` |
 
+## Automatic accounts are recommended
+
+With automatic accounts, phantasma creates each person's UniFi account on their first sign-in and removes it when they leave your identity provider's groups. Nobody creates UniFi admins, handles their passwords or has to remember to delete them. Hand-made accounts are supported, but then every person joining or leaving is a manual change in UniFi and in your secrets.
+
+To use automatic accounts, read [Automatic accounts](automatic-accounts.md) first, then follow this guide with these changes:
+
+- Skip Step 1. Create the staff role and the provisioning account described in Automatic accounts instead.
+- In Step 4, leave out the account map, and store only the provisioning account's password.
+- In Step 5, add the Deployment settings from Automatic accounts.
+
 ## Before you start
 
 - UniFi OS Server running behind Envoy Gateway, reachable at `https://unifi.example.com`.
@@ -429,4 +439,4 @@ Leave `PASSWORD_SOURCE=files` until Vault or OpenBao is running. With `PASSWORD_
 
 If Vault is sealed or unreachable, sign-in through `/sso/` fails until it is back.
 
-The optional next step is [automatic accounts](automatic-accounts.md).
+To move a setup with hand-made accounts to automatic accounts, follow [Automatic accounts](automatic-accounts.md).

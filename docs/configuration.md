@@ -43,7 +43,7 @@
 | `PROVISION_ALLOW_REBIND` | Default `false`. `true` lets a managed account that lost both its stored password and its binding go to the first identity that signs in with its email. Only for recovery, see [Losing the password store](automatic-accounts.md#losing-the-password-store) |
 | `RECONCILE_INTERVAL` | How often to remove accounts of people who left, default `5m`, minimum `1m` |
 | `RECONCILE_MAX_REMOVALS` | Most accounts one reconcile run may remove, default `100`. The rest wait for the next run, and the log says `removal limit reached`. It slows a mass removal caused by a wrong directory answer, so there is time to notice |
-| `DIRECTORY` | With `PROVISION`: where group membership is read for cleanup: `authentik`, `keycloak`, `http`, `file` or `none`. See [Step 10](automatic-accounts.md) |
+| `DIRECTORY` | With `PROVISION`: where group membership is read for cleanup: `authentik`, `keycloak`, `http`, `file` or `none`. See [Automatic accounts](automatic-accounts.md) |
 | `DIRECTORY_URL` | With `authentik`, `keycloak` or `http`: base URL of the directory, `https://` only |
 | `DIRECTORY_TOKEN_FILE` | With `authentik` (required) or `http` (optional): bearer token |
 | `DIRECTORY_REALM` | With `keycloak`: realm name |

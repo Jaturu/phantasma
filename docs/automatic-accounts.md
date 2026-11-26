@@ -1,4 +1,4 @@
-# Step 10 (optional): Automatic accounts
+# Automatic accounts (recommended)
 
 With automatic accounts, nobody creates or deletes UniFi admins by hand. Group membership in your identity provider is the only list to maintain.
 

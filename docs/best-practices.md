@@ -62,7 +62,7 @@ phantasma is password-based SSO for an app that has no SSO of its own, so its sa
 | `vault` | Automatic accounts with an audit trail | Vault becomes part of every sign-in, so a sealed or unreachable Vault stops sign-ins |
 
 - Do: limit who can read Secrets in the namespace, keep Kubernetes audit logging on, and make sure etcd encrypts Secrets at rest.
-- Do: with `kubernetes`, grant only `get` and `patch` on that one Secret by name, as in Step 10.
+- Do: with `kubernetes`, grant only `get` and `patch` on that one Secret by name, as in [Automatic accounts](automatic-accounts.md).
   Risk if not: a broader role lets a compromised phantasma read every Secret in the namespace.
 - Remember that anyone who can read the password store can usually also reach UniFi through the cluster, so these passwords are about as sensitive as cluster access itself.
 
