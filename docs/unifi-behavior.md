@@ -1,6 +1,6 @@
 # UniFi behavior to know
 
-None of this is documented by Ubiquiti. It was observed on UniFi OS Server 5.1.42 and may change between releases.
+It was observed on UniFi OS Server 5.1.42 and may change between releases.
 
 - `POST /api/auth/login` locks an account after 5 wrong passwords and answers 429. The lock is per account, held in memory by UniFi's login service, and outlasted 30 minutes of retries. Restarting that service clears it.
 - About 5 successful logins per account in one minute also return 429 for the rest of that minute.
