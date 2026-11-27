@@ -1,0 +1,71 @@
+# Plays the gateway: TLS for unifi.test, forward auth to authentik, mutual TLS to phantasma.
+static_resources:
+  listeners:
+    - address: { socket_address: { address: 0.0.0.0, port_value: 18443 } }
+      filter_chains:
+        - transport_socket:
+            name: envoy.transport_sockets.tls
+            typed_config:
+              "@type": type.googleapis.com/envoy.extensions.transport_sockets.tls.v3.DownstreamTlsContext
+              common_tls_context:
+                alpn_protocols: [http/1.1]
+                tls_certificates: [{ certificate_chain: { filename: /pki/unifi.test.crt }, private_key: { filename: /pki/unifi.test.key } }]
+          filters:
+            - name: envoy.filters.network.http_connection_manager
+              typed_config:
+                "@type": type.googleapis.com/envoy.extensions.filters.network.http_connection_manager.v3.HttpConnectionManager
+                stat_prefix: ingress
+                upgrade_configs: [{ upgrade_type: websocket }]
+                route_config:
+                  virtual_hosts:
+                    - name: unifi
+                      domains: ["*"]
+                      routes:
+                        - match: { prefix: "/outpost.goauthentik.io/" }
+                          route: { cluster: authentik }
+                          typed_per_filter_config:
+                            envoy.filters.http.ext_authz:
+                              "@type": type.googleapis.com/envoy.extensions.filters.http.ext_authz.v3.ExtAuthzPerRoute
+                              disabled: true
+                        - match: { path: "/login" }
+                          redirect: { path_redirect: "/sso/", response_code: FOUND }
+                        - match: { prefix: "/sso/" }
+                          route: { cluster: sso }
+                        - match: { prefix: "/" }
+                          route: { cluster: unifi, timeout: 0s }
+                http_filters:
+                  - name: envoy.filters.http.ext_authz
+                    typed_config:
+                      "@type": type.googleapis.com/envoy.extensions.filters.http.ext_authz.v3.ExtAuthz
+                      http_service:
+                        server_uri: { uri: "http://auth.test:9000", cluster: authentik, timeout: 5s }
+                        path_prefix: /outpost.goauthentik.io/auth/envoy
+                        authorization_request:
+                          allowed_headers: { patterns: [{ exact: cookie }, { exact: x-forwarded-proto }] }
+                  - name: envoy.filters.http.router
+                    typed_config: { "@type": type.googleapis.com/envoy.extensions.filters.http.router.v3.Router }
+  clusters:
+    - name: authentik
+      type: STRICT_DNS
+      load_assignment: { cluster_name: authentik, endpoints: [{ lb_endpoints: [{ endpoint: { address: { socket_address: { address: auth.test, port_value: 9000 } } } }] }] }
+    - name: sso
+      type: STRICT_DNS
+      load_assignment: { cluster_name: sso, endpoints: [{ lb_endpoints: [{ endpoint: { address: { socket_address: { address: phantasma, port_value: 8443 } } } }] }] }
+      transport_socket:
+        name: envoy.transport_sockets.tls
+        typed_config:
+          "@type": type.googleapis.com/envoy.extensions.transport_sockets.tls.v3.UpstreamTlsContext
+          sni: phantasma.e2e.test
+          common_tls_context:
+            tls_certificates: [{ certificate_chain: { filename: /pki/gateway.e2e.test.crt }, private_key: { filename: /pki/gateway.e2e.test.key } }]
+            validation_context:
+              trusted_ca: { filename: /pki/ca.crt }
+              match_typed_subject_alt_names: [{ san_type: DNS, matcher: { exact: phantasma.e2e.test } }]
+    - name: unifi
+      type: STRICT_DNS
+      load_assignment: { cluster_name: unifi, endpoints: [{ lb_endpoints: [{ endpoint: { address: { socket_address: { address: unifi, port_value: 443 } } } }] }] }
+      transport_socket:
+        name: envoy.transport_sockets.tls
+        typed_config:
+          "@type": type.googleapis.com/envoy.extensions.transport_sockets.tls.v3.UpstreamTlsContext
+          common_tls_context: { alpn_protocols: [http/1.1] }

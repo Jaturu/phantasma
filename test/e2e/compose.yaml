@@ -1,0 +1,74 @@
+# Disposable end-to-end stack. run.sh generates every secret and certificate into ./work.
+name: phantasma-e2e
+
+services:
+  unifi:
+    image: ${UNIFI_IMAGE:-ghcr.io/jaturu/unifi-os-server:latest}
+    cgroup: host
+    cap_add: [NET_ADMIN, NET_RAW]
+    tmpfs: [/run:exec, /run/lock, /tmp:exec, /var/lib/journal, "/var/opt/unifi/tmp:size=64m"]
+    volumes: ["/sys/fs/cgroup:/sys/fs/cgroup:rw"]
+    ports: ["127.0.0.1:11443:443"]
+
+  postgresql:
+    image: docker.io/library/postgres:17-alpine
+    environment: { POSTGRES_PASSWORD: "${PG_PASS}", POSTGRES_USER: authentik, POSTGRES_DB: authentik }
+    healthcheck: { test: ["CMD-SHELL", "pg_isready -U authentik"], interval: 5s, retries: 30 }
+
+  authentik:
+    image: ghcr.io/goauthentik/server:${AUTHENTIK_TAG:-2026.8.6}
+    command: server
+    environment: &ak
+      AUTHENTIK_SECRET_KEY: "${AK_SECRET_KEY}"
+      AUTHENTIK_POSTGRESQL__HOST: postgresql
+      AUTHENTIK_POSTGRESQL__USER: authentik
+      AUTHENTIK_POSTGRESQL__NAME: authentik
+      AUTHENTIK_POSTGRESQL__PASSWORD: "${PG_PASS}"
+      AUTHENTIK_BOOTSTRAP_PASSWORD: "${AK_BOOTSTRAP_PASSWORD}"
+      AUTHENTIK_BOOTSTRAP_TOKEN: "${AK_BOOTSTRAP_TOKEN}"
+      AUTHENTIK_BOOTSTRAP_EMAIL: akadmin@e2e.test
+    # The issuer must be the same URL inside the network and from the host.
+    networks: { default: { aliases: [auth.test] } }
+    ports: ["127.0.0.1:9000:9000"]
+    depends_on: { postgresql: { condition: service_healthy } }
+
+  authentik-worker:
+    image: ghcr.io/goauthentik/server:${AUTHENTIK_TAG:-2026.8.6}
+    command: worker
+    environment: *ak
+    depends_on: { postgresql: { condition: service_healthy } }
+
+  envoy:
+    image: docker.io/envoyproxy/envoy:${ENVOY_TAG:-v1.36-latest}
+    volumes: ["./envoy.yaml:/etc/envoy/envoy.yaml:ro", "./work/pki:/pki:ro"]
+    networks: { default: { aliases: [unifi.test] } }
+    ports: ["127.0.0.1:18443:18443"]
+
+  phantasma:
+    build: { context: ../.. }
+    user: "${RUN_UID}:${RUN_GID}"
+    profiles: [sso] # started by run.sh once authentik is configured
+    volumes: ["./work/sso:/etc/phantasma", "./work/pki:/pki:ro"]
+    ports: ["127.0.0.1:28443:8443"]
+    environment:
+      EXTERNAL_URL: https://unifi.test:18443
+      UNIFI_URL: https://unifi:443
+      UNIFI_HOST: unifi.test
+      OIDC_ISSUER: http://auth.test:9000/application/o/phantasma/
+      OIDC_CLIENT_ID: "${SSO_CLIENT_ID}"
+      OIDC_CLIENT_SECRET_FILE: /etc/phantasma/client-secret
+      GATEWAY_CERT_NAME: gateway.e2e.test
+      PASSWORD_SOURCE: files
+      PASSWORDS_DIR: /etc/phantasma/passwords
+      PROVISION: "true"
+      PROVISIONER_USERNAME: provisioner
+      OWNER_USERNAME: owner
+      SUPER_ADMIN_MODE: owner
+      ROLE_MAP_FILE: /etc/phantasma/roles.json
+      RECONCILE_INTERVAL: 1m
+      DIRECTORY: authentik
+      DIRECTORY_URL: http://auth.test:9000
+      DIRECTORY_TOKEN_FILE: /etc/phantasma/directory-token
+      ROOT_CA_FILE: /pki/ca.crt
+      TLS_CERT_FILE: /pki/phantasma.e2e.test.crt
+      TLS_KEY_FILE: /pki/phantasma.e2e.test.key

@@ -1,0 +1,66 @@
+name: End-to-end
+
+# Runs the full stack: UniFi OS Server, authentik, Envoy and phantasma.
+# It is gated: see "When the end-to-end suite runs" in docs/testing.md.
+on:
+  push:
+    branches: ["**"]
+    tags: ["v*"] # path filters do not apply to tags, so releases always run
+    paths:
+      - "**.go"
+      - go.mod
+      - go.sum
+      - Dockerfile
+      - .dockerignore
+      - test/e2e/**
+      - .github/workflows/e2e.yaml
+  pull_request:
+    types: [opened, synchronize, reopened, labeled]
+    paths:
+      - "**.go"
+      - go.mod
+      - go.sum
+      - Dockerfile
+      - .dockerignore
+      - test/e2e/**
+      - .github/workflows/e2e.yaml
+  schedule:
+    - cron: "17 6 * * 1" # only when the E2E_WEEKLY variable is true
+  workflow_dispatch:
+    inputs:
+      unifi_image:
+        description: UniFi OS Server image to test against
+        default: ghcr.io/jaturu/unifi-os-server:latest
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  e2e:
+    # A skipped job starts no runner and uses no minutes.
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      (github.event_name == 'push' && (startsWith(github.ref, 'refs/tags/v') ||
+        contains(fromJSON(vars.E2E_BRANCHES || '[]'), github.ref_name))) ||
+      (github.event_name == 'pull_request' && contains(github.event.pull_request.labels.*.name, 'run-e2e')) ||
+      (github.event_name == 'schedule' && vars.E2E_WEEKLY == 'true')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    env:
+      UNIFI_IMAGE: ${{ inputs.unifi_image || 'ghcr.io/jaturu/unifi-os-server:latest' }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Show what is under test
+        env: # passed through env, never pasted into the script
+          EVENT: ${{ github.event_name }}
+          REF: ${{ github.ref_name }}
+        run: |
+          echo "trigger: $EVENT on $REF"
+          echo "UniFi image: $UNIFI_IMAGE"
+          docker version --format 'docker {{.Server.Version}}'
+      - name: Run end-to-end tests
+        run: bash test/e2e/run.sh
