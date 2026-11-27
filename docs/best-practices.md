@@ -11,7 +11,7 @@ phantasma is password-based SSO for an app that has no SSO of its own, so its sa
 - Do: turn off UI.com remote access.
   Risk if not: UI.com cloud accounts reach the console without passing your gateway, so offboarding in your identity provider does not cut them off.
 - Do: keep device ports (8080, 3478, 10003) separate from the web UI. They carry no admin login.
-- Do: limit who can reach UniFi's web port inside the cluster, for example with a NetworkPolicy that admits only the gateway and phantasma, and set `UNIFI_CERT_SHA256`.
+- Do: limit who can reach UniFi's web port inside the cluster, for example with a NetworkPolicy that admits only the gateway and phantasma, and keep `UNIFI_CERT_SHA256` set instead of `UNIFI_INSECURE_SKIP_VERIFY`.
   Risk if not: any pod can call UniFi's login directly, past the identity check, and lock accounts with wrong passwords. Without the fingerprint, whoever can answer for `UNIFI_URL` receives the stored passwords.
 
 ## Trust between gateway and phantasma

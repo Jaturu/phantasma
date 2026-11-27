@@ -32,8 +32,15 @@ type Config struct {
 	File             string // DIRECTORY_FILE: file
 }
 
-// New returns the Directory cfg selects, or nil for none.
-func New(cfg Config, client *http.Client) Directory {
+// New returns the Directory cfg selects, or nil for none. Redirects are not followed,
+// so a token or client secret only ever goes to the configured address.
+func New(cfg Config, base *http.Client) Directory {
+	var client *http.Client
+	if base != nil {
+		c := *base
+		c.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+		client = &c
+	}
 	switch cfg.Kind {
 	case "authentik":
 		return authentik{api: cfg.URL, tokenFile: cfg.TokenFile, client: client}
@@ -81,8 +88,20 @@ func getJSON(ctx context.Context, client *http.Client, rawURL, token string, out
 	return resp.StatusCode, json.NewDecoder(io.LimitReader(resp.Body, maxReply)).Decode(out)
 }
 
+// NormalizeEmail trims and lowercases an address. Only ASCII is accepted, because Unicode
+// case mapping turns some distinct addresses into the same one.
+func NormalizeEmail(email string) (string, bool) {
+	email = strings.TrimSpace(email)
+	for i := 0; i < len(email); i++ {
+		if email[i] <= ' ' || email[i] >= 0x7f {
+			return "", false
+		}
+	}
+	return strings.ToLower(email), true
+}
+
 func addEmail(out map[string]bool, email string) {
-	if e := strings.ToLower(strings.TrimSpace(email)); e != "" {
+	if e, ok := NormalizeEmail(email); ok && e != "" {
 		out[e] = true
 	}
 }

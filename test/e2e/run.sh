@@ -7,7 +7,7 @@ KEEP=${1:-}
 W=$PWD/work
 C="docker compose"
 rm -rf "$W"
-mkdir -p "$W/pki" "$W/sso/passwords"
+mkdir -p "$W/pki" "$W/sso/passwords" "$W/sso/bindings"
 chmod 700 "$W"
 RUN_UID=$(id -u)
 RUN_GID=$(id -g)
@@ -128,7 +128,7 @@ username_for() { # same rule as UsernameFor in src/internal/provision
 	local e lp
 	e=$(printf %s "$1" | tr 'A-Z' 'a-z')
 	lp=$(printf %s "${e%%@*}" | tr -cd 'a-z0-9._-' | cut -c1-40)
-	echo "sso-$lp-$(printf %s "$e" | sha256sum | cut -c1-6)"
+	echo "sso-$lp-$(printf %s "$e" | sha256sum | cut -c1-16)"
 }
 
 step "UniFi first-time setup and test accounts"
@@ -309,6 +309,7 @@ check "a Super Admin changes console settings through the gateway after SSO" eq 
 rm "$W/sso/passwords/$ALICE"
 check "a lost password is reset at the next sign-in" eq "$(sso alice)" "200 $G/"
 check "and stored again" test -s "$W/sso/passwords/$ALICE"
+check "the binding is kept apart from the passwords" test -s "$W/sso/bindings/$ALICE"
 
 step "mutual TLS to phantasma"
 direct() { curl -s --cacert "$W/pki/ca.crt" --resolve phantasma.e2e.test:28443:127.0.0.1 "$@" -o /dev/null -w '%{http_code}' https://phantasma.e2e.test:28443/sso/ || true; }
@@ -323,6 +324,7 @@ akapi PATCH "/core/users/${USERPK[boss]}/" '{"groups":[]}' >/dev/null
 waitfor "reconcile" 200 gone "$ALICE" &&
 	pass "a person who left loses their UniFi account" || fail "a person who left loses their UniFi account"
 check "and their stored password" test ! -e "$W/sso/passwords/$ALICE"
+check "and their binding" test ! -e "$W/sso/bindings/$ALICE"
 check "a person moved to another group gets that group's role" eq "$(role_of "$CAROL")" "Network Admin"
 check "joins the new UniFi group" in_group "Network Team" "$CAROL"
 check "and leaves the old one" not_in_group "Read Only" "$CAROL"

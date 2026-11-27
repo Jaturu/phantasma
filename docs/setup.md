@@ -64,7 +64,7 @@ Nothing in phantasma is specific to authentik. Any provider works if it offers:
 
 - A confidential OIDC client with the authorization code flow, PKCE and an RS256 (or other asymmetric) signing key.
 - A claim in the ID token listing the person's groups or roles. Set `OIDC_GROUPS_CLAIM` to its name, and add a scope to `OIDC_SCOPES` if the provider only sends it on request.
-- An email claim. Set `OIDC_EMAIL_CLAIM` if it has another name.
+- An email claim. Set `OIDC_EMAIL_CLAIM` if it has another name. See its limits in [configuration](configuration.md).
 - A way to restrict the client to the admin groups, so codes are not issued to everyone.
 
 Provider notes (check your provider's current documentation, these change):
@@ -152,7 +152,7 @@ With `PASSWORD_SOURCE=files`, phantasma reads `PASSWORDS_DIR/<username>` at each
 
    Commit only the encrypted file. Apply it with your usual sops workflow, for example `sops --decrypt phantasma-passwords.enc.yaml | kubectl apply -f -`.
 
-2. Each key must be exactly the UniFi username from `accounts.json`, for example `alice`. Usernames are limited to letters, digits, `.`, `_` and `-`, so a key can never point outside `PASSWORDS_DIR`.
+2. Each key must be exactly the UniFi username from `accounts.json`, for example `alice`. Usernames are limited to letters, digits, `.`, `_` and `-`, so a key can never point outside `PASSWORDS_DIR`. The same limit applies to `PROVISIONER_PASSWORD_KEY` and `OWNER_PASSWORD_KEY`.
 
 3. Mount it read-only, readable by the owner and the pod group only:
 
@@ -196,6 +196,7 @@ spec:
           env:
             - { name: EXTERNAL_URL, value: https://unifi.example.com }
             - { name: UNIFI_URL, value: https://unifi-unifi-os-server-webui.unifi.svc.cluster.local }
+            - { name: UNIFI_CERT_SHA256, value: "<fingerprint, see below>" }
             - { name: UNIFI_HOST, value: unifi.example.com }
             - { name: OIDC_ISSUER, value: https://auth.example.com/application/o/phantasma/ }
             - { name: OIDC_CLIENT_ID, value: <phantasma provider client ID> }
@@ -206,6 +207,7 @@ spec:
             - { name: PASSWORD_SOURCE, value: files }
             - { name: PASSWORDS_DIR, value: /etc/phantasma/passwords }
             - { name: ROOT_CA_FILE, value: /etc/phantasma/ca/ca.crt }
+            - { name: CLIENT_CA_FILE, value: /etc/phantasma/ca/ca.crt }
             - { name: TLS_CERT_FILE, value: /etc/phantasma/tls/tls.crt }
             - { name: TLS_KEY_FILE, value: /etc/phantasma/tls/tls.key }
           ports:
@@ -241,7 +243,13 @@ spec:
   ports: [{ name: https, port: 443, targetPort: https }]
 ```
 
-`UNIFI_URL` is the chart's web UI Service. Check its name with `kubectl -n unifi get svc`. The pod logs `listening` once it is up. It exits at startup with a clear message if a setting or file is missing, or if OIDC discovery fails.
+`UNIFI_URL` is the chart's web UI Service. Check its name with `kubectl -n unifi get svc`. `UNIFI_CERT_SHA256` is the fingerprint of the certificate UniFi serves there, which phantasma requires before it sends any password. Read it from a pod in the cluster:
+
+```sh
+openssl s_client -connect unifi-unifi-os-server-webui.unifi.svc.cluster.local:443 </dev/null 2>/dev/null | openssl x509 -noout -fingerprint -sha256
+```
+
+Update the value when UniFi's certificate changes. The pod logs `listening` once it is up. It exits at startup with a clear message if a setting or file is missing, or if OIDC discovery fails.
 
 ## Step 6: Gateway
 

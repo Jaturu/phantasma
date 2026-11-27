@@ -41,8 +41,11 @@ type Vault struct {
 }
 
 // NewVault returns a Vault store that logs in with Kubernetes auth.
+// Redirects are not followed, since Go would resend the token and body to the new address.
 func NewVault(cfg VaultConfig, client *http.Client) *Vault {
-	return &Vault{cfg: cfg, client: client, now: time.Now}
+	c := *client
+	c.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	return &Vault{cfg: cfg, client: &c, now: time.Now}
 }
 
 // Password reads the password for user.

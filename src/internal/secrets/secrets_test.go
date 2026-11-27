@@ -7,11 +7,14 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
+	"io/fs"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -204,4 +207,101 @@ func TestKubeSecretPasswords(t *testing.T) {
 	if err := k.SetPassword(ctx, "alice", "x"); err == nil {
 		t.Fatal("expected a write error with a bad token")
 	}
+}
+
+// A redirect from Vault is not followed, so the token and body stay with VAULT_ADDR.
+func TestVaultDoesNotFollowRedirects(t *testing.T) {
+	var leaked atomic.Bool
+	other := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { leaked.Store(true) }))
+	defer other.Close()
+	f := testutil.NewFakeVault(t)
+	inner := f.Srv.Config.Handler
+	f.Srv.Config.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.Contains(r.URL.Path, "/data/") {
+			http.Redirect(w, r, other.URL+r.URL.Path, http.StatusTemporaryRedirect)
+			return
+		}
+		inner.ServeHTTP(w, r)
+	})
+	v := vaultFor(t, f)
+	if _, err := v.Password(context.Background(), "alice"); err == nil {
+		t.Fatal("a redirected read should fail")
+	}
+	if err := v.SetPassword(context.Background(), "alice", "new-password"); err == nil {
+		t.Fatal("a redirected write should fail")
+	}
+	if leaked.Load() {
+		t.Fatal("the request followed a redirect to another host")
+	}
+}
+
+func TestBindings(t *testing.T) {
+	ctx := context.Background()
+	store := testutil.NewMemStore(map[string]string{})
+	passwords := testutil.NewMemStore(map[string]string{"alice": "pw", "alice.sub": "sub-1", "bob.sub": "sub-b"})
+	b := NewBindings(store, passwords)
+	if _, err := b.Subject(ctx, "carol"); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("unbound account: %v", err)
+	}
+	// An entry from the password store moves over on first use and still decides.
+	if err := b.Check(ctx, "alice", "sub-2"); !errors.Is(err, ErrBoundElsewhere) {
+		t.Fatalf("earlier binding ignored: %v", err)
+	}
+	if store.M["alice"] != "sub-1" || passwords.M["alice.sub"] != "" || passwords.M["alice"] != "pw" {
+		t.Fatalf("earlier binding not moved: %v %v", store.M, passwords.M)
+	}
+	if err := b.Check(ctx, "alice", "sub-1"); err != nil {
+		t.Fatal(err)
+	}
+	if err := b.Check(ctx, "carol", "sub-c"); err != nil || store.M["carol"] != "sub-c" || len(passwords.M) != 2 {
+		t.Fatalf("first use should bind in the binding store only: %v", err)
+	}
+	if err := b.Remove(ctx, "bob"); err != nil || passwords.M["bob.sub"] != "" {
+		t.Fatalf("remove should clear the earlier entry too: %v", err)
+	}
+	if err := b.Remove(ctx, "carol"); err != nil || store.M["carol"] != "" {
+		t.Fatalf("remove: %v", err)
+	}
+
+	// Trouble reading or writing either store never counts as unbound.
+	passwords.M["dave.sub"] = "sub-d"
+	if err := NewBindings(store, brokenStore{passwords, true, false}).Check(ctx, "dave", "x"); err == nil || errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("unreadable earlier store: %v", err)
+	}
+	if err := NewBindings(brokenStore{store, false, true}, passwords).Check(ctx, "dave", "sub-d"); err == nil || passwords.M["dave.sub"] == "" {
+		t.Fatalf("a failed move must keep the earlier entry: %v", err)
+	}
+	if err := NewBindings(store, brokenStore{passwords, false, true}).Remove(ctx, "dave"); err == nil {
+		t.Fatal("expected the remove error")
+	}
+	if err := NewBindings(brokenStore{store, true, false}, nil).Check(ctx, "dave", "x"); err == nil {
+		t.Fatal("an unreadable binding store must not bind")
+	}
+}
+
+// brokenStore fails reads, writes or both.
+type brokenStore struct {
+	*testutil.MemStore
+	read, write bool
+}
+
+func (s brokenStore) Password(ctx context.Context, u string) (string, error) {
+	if s.read {
+		return "", errors.New("store unreachable")
+	}
+	return s.MemStore.Password(ctx, u)
+}
+
+func (s brokenStore) SetPassword(ctx context.Context, u, pw string) error {
+	if s.write {
+		return errors.New("store read-only")
+	}
+	return s.MemStore.SetPassword(ctx, u, pw)
+}
+
+func (s brokenStore) RemovePassword(ctx context.Context, u string) error {
+	if s.write {
+		return errors.New("store read-only")
+	}
+	return s.MemStore.RemovePassword(ctx, u)
 }

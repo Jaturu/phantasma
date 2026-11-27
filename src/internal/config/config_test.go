@@ -24,6 +24,7 @@ func validEnv(t *testing.T) map[string]string {
 	return map[string]string{
 		"EXTERNAL_URL":            "https://console.example.test/",
 		"UNIFI_URL":               "https://unifi.example.test",
+		"UNIFI_CERT_SHA256":       strings.Repeat("ab", 32),
 		"UNIFI_HOST":              "console.example.test",
 		"OIDC_ISSUER":             "https://auth.example.test/application/o/phantasma/",
 		"OIDC_CLIENT_ID":          "client-1",
@@ -33,6 +34,7 @@ func validEnv(t *testing.T) map[string]string {
 		"ACCOUNTS_FILE":           write(t, dir, "accounts.json", []byte(`{"alice@example.test":"alice"}`)),
 		"PASSWORDS_DIR":           dir,
 		"ROOT_CA_FILE":            write(t, dir, "ca.crt", ca.PEM),
+		"CLIENT_CA_FILE":          write(t, dir, "client-ca.crt", ca.PEM),
 		"TLS_CERT_FILE":           write(t, dir, "tls.crt", crt),
 		"TLS_KEY_FILE":            write(t, dir, "tls.key", key),
 	}
@@ -71,34 +73,49 @@ func TestLoadConfig(t *testing.T) {
 	if c, err = load(e); err != nil || c.RequireVerifiedEmail || len(c.UniFiCertSHA256) != 32 {
 		t.Fatalf("optional settings: %+v, %v", c, err)
 	}
-	if c.ClientCAFile != c.CAFile {
-		t.Fatal("CLIENT_CA_FILE should default to ROOT_CA_FILE")
+	delete(e, "CLIENT_CA_FILE")
+	if _, err = load(e); err == nil || !strings.Contains(err.Error(), "CLIENT_CA_FILE") {
+		t.Fatalf("CLIENT_CA_FILE must not default to ROOT_CA_FILE: %v", err)
 	}
 	e["CLIENT_CA_FILE"] = e["TLS_CERT_FILE"]
 	if c, err = load(e); err != nil || c.ClientCAFile != e["TLS_CERT_FILE"] {
 		t.Fatalf("client CA: %v", err)
 	}
-	if c, _ = load(validEnv(t)); !c.RequireVerifiedEmail || c.UniFiCertSHA256 != nil {
-		t.Fatal("verified email should be required by default, with no pin")
+	if c, _ = load(validEnv(t)); !c.RequireVerifiedEmail || c.UniFiSkipVerify {
+		t.Fatal("verified email and the UniFi pin should be required by default")
+	}
+	e = validEnv(t)
+	delete(e, "UNIFI_CERT_SHA256")
+	e["UNIFI_INSECURE_SKIP_VERIFY"] = "true"
+	if c, err = load(e); err != nil || !c.UniFiSkipVerify || c.UniFiCertSHA256 != nil {
+		t.Fatalf("explicit opt-out of the pin: %v", err)
 	}
 
 	dir := t.TempDir()
 	tests := map[string]func(map[string]string){
-		"http external url": func(e map[string]string) { e["EXTERNAL_URL"] = "http://console.example.test" },
-		"empty secret":      func(e map[string]string) { e["OIDC_CLIENT_SECRET_FILE"] = write(t, dir, "empty", nil) },
-		"missing secret":    func(e map[string]string) { e["OIDC_CLIENT_SECRET_FILE"] = filepath.Join(dir, "nope") },
-		"missing accounts":  func(e map[string]string) { e["ACCOUNTS_FILE"] = filepath.Join(dir, "nope") },
-		"bad accounts":      func(e map[string]string) { e["ACCOUNTS_FILE"] = write(t, dir, "bad.json", []byte(`{"a@x":"../x"}`)) },
-		"missing ca":        func(e map[string]string) { e["ROOT_CA_FILE"] = filepath.Join(dir, "nope") },
-		"missing client ca": func(e map[string]string) { e["CLIENT_CA_FILE"] = filepath.Join(dir, "nope") },
-		"http issuer":       func(e map[string]string) { e["OIDC_ISSUER"] = "http://auth.example.test/" },
-		"bad insecure flag": func(e map[string]string) { e["ALLOW_INSECURE_HTTP"] = "maybe" },
-		"bad verified flag": func(e map[string]string) { e["OIDC_REQUIRE_VERIFIED_EMAIL"] = "maybe" },
-		"short unifi pin":   func(e map[string]string) { e["UNIFI_CERT_SHA256"] = "abcd" },
-		"bad unifi pin":     func(e map[string]string) { e["UNIFI_CERT_SHA256"] = strings.Repeat("zz", 32) },
-		"empty account key": func(e map[string]string) { e["ACCOUNTS_FILE"] = write(t, dir, "k.json", []byte(`{" ":"alice"}`)) },
-		"binding-key name":  func(e map[string]string) { e["ACCOUNTS_FILE"] = write(t, dir, "s.json", []byte(`{"a@x":"alice.sub"}`)) },
-		"dot-dot username":  func(e map[string]string) { e["ACCOUNTS_FILE"] = write(t, dir, "d.json", []byte(`{"a@x":".."}`)) },
+		"http external url":  func(e map[string]string) { e["EXTERNAL_URL"] = "http://console.example.test" },
+		"empty secret":       func(e map[string]string) { e["OIDC_CLIENT_SECRET_FILE"] = write(t, dir, "empty", nil) },
+		"missing secret":     func(e map[string]string) { e["OIDC_CLIENT_SECRET_FILE"] = filepath.Join(dir, "nope") },
+		"missing accounts":   func(e map[string]string) { e["ACCOUNTS_FILE"] = filepath.Join(dir, "nope") },
+		"bad accounts":       func(e map[string]string) { e["ACCOUNTS_FILE"] = write(t, dir, "bad.json", []byte(`{"a@x":"../x"}`)) },
+		"missing ca":         func(e map[string]string) { e["ROOT_CA_FILE"] = filepath.Join(dir, "nope") },
+		"missing client ca":  func(e map[string]string) { e["CLIENT_CA_FILE"] = filepath.Join(dir, "nope") },
+		"http issuer":        func(e map[string]string) { e["OIDC_ISSUER"] = "http://auth.example.test/" },
+		"bad insecure flag":  func(e map[string]string) { e["ALLOW_INSECURE_HTTP"] = "maybe" },
+		"bad verified flag":  func(e map[string]string) { e["OIDC_REQUIRE_VERIFIED_EMAIL"] = "maybe" },
+		"http unifi url":     func(e map[string]string) { e["UNIFI_URL"] = "http://unifi.example.test" },
+		"no pin, no opt-out": func(e map[string]string) { delete(e, "UNIFI_CERT_SHA256") },
+		"pin and opt-out":    func(e map[string]string) { e["UNIFI_INSECURE_SKIP_VERIFY"] = "true" },
+		"bad skip flag":      func(e map[string]string) { e["UNIFI_INSECURE_SKIP_VERIFY"] = "maybe" },
+		"short unifi pin":    func(e map[string]string) { e["UNIFI_CERT_SHA256"] = "abcd" },
+		"bad unifi pin":      func(e map[string]string) { e["UNIFI_CERT_SHA256"] = strings.Repeat("zz", 32) },
+		"unicode account key": func(e map[string]string) {
+			e["ACCOUNTS_FILE"] = write(t, dir, "u.json", []byte(`{"al\u0130ce@example.test":"alice"}`))
+		},
+		"verified flag, other claim": func(e map[string]string) { e["OIDC_EMAIL_CLAIM"] = "upn" },
+		"empty account key":          func(e map[string]string) { e["ACCOUNTS_FILE"] = write(t, dir, "k.json", []byte(`{" ":"alice"}`)) },
+		"binding-key name":           func(e map[string]string) { e["ACCOUNTS_FILE"] = write(t, dir, "s.json", []byte(`{"a@x":"alice.sub"}`)) },
+		"dot-dot username":           func(e map[string]string) { e["ACCOUNTS_FILE"] = write(t, dir, "d.json", []byte(`{"a@x":".."}`)) },
 	}
 	for name, mutate := range tests {
 		t.Run(name, func(t *testing.T) {
@@ -123,7 +140,8 @@ func TestParseAccounts(t *testing.T) {
 	if err != nil || got["alice@example.test"] != "alice" {
 		t.Fatalf("got %v, %v", got, err)
 	}
-	for _, bad := range []string{`{"a@x":"../etc/passwd"}`, `{"a@x":""}`, `{"a@x":"a/b"}`, `[]`} {
+	for _, bad := range []string{`{"a@x":"../etc/passwd"}`, `{"a@x":""}`, `{"a@x":"a/b"}`, `[]`,
+		`{"Alice@example.test":"alice","alice@example.test":"mallory"}`} {
 		if _, err := parseAccounts([]byte(bad)); err == nil {
 			t.Fatalf("accepted %s", bad)
 		}
@@ -134,8 +152,9 @@ func TestLoadConfigGenericSettings(t *testing.T) {
 	e := validEnv(t)
 	e["OIDC_SCOPES"] = "openid email profile groups"
 	e["OIDC_GROUPS_CLAIM"] = "roles"
+	e["OIDC_EMAIL_CLAIM"], e["OIDC_REQUIRE_VERIFIED_EMAIL"] = "upn", "false"
 	c, err := load(e)
-	if err != nil || len(c.Scopes) != 4 || c.GroupsClaim != "roles" || c.EmailClaim != "email" || c.NameClaim != "name" {
+	if err != nil || len(c.Scopes) != 4 || c.GroupsClaim != "roles" || c.EmailClaim != "upn" || c.NameClaim != "name" {
 		t.Fatalf("got %+v, %v", c, err)
 	}
 	cases := map[string]map[string]string{
@@ -206,7 +225,7 @@ func TestLoadConfigProvision(t *testing.T) {
 	p := c.Provision
 	if !p.Enabled || len(p.Rules) != 1 || p.Rules[0].Group != "unifi-admins" || p.Rules[0].Role != "Network Admin" ||
 		p.Prefix != "sso-" || p.Interval != 5*time.Minute || p.MaxRemovals != 100 || c.Directory.URL != "https://auth.example.test" || c.Directory.Kind != "authentik" ||
-		c.PasswordsSecret != "phantasma-passwords" || p.ProvisionKey != "provisioner" || p.OwnerUser != "" {
+		c.PasswordsSecret != "phantasma-passwords" || c.BindingsSecret != "phantasma-bindings" || p.ProvisionKey != "provisioner" || p.OwnerUser != "" || p.AllowRebind {
 		t.Fatalf("unexpected provision config: %+v", p)
 	}
 
@@ -220,28 +239,64 @@ func TestLoadConfigProvision(t *testing.T) {
 	}
 
 	for name, mutate := range map[string]func(map[string]string){
-		"read-only files dir": func(e map[string]string) { e["PASSWORD_SOURCE"] = "files"; e["PASSWORDS_DIR"] = "/nonexistent" },
-		"bad flag":            func(e map[string]string) { e["PROVISION"] = "maybe" },
-		"short interval":      func(e map[string]string) { e["RECONCILE_INTERVAL"] = "10s" },
-		"zero removals":       func(e map[string]string) { e["RECONCILE_MAX_REMOVALS"] = "0" },
-		"bad removals":        func(e map[string]string) { e["RECONCILE_MAX_REMOVALS"] = "many" },
-		"bad prefix":          func(e map[string]string) { e["PROVISION_PREFIX"] = "sso/" },
-		"short prefix":        func(e map[string]string) { e["PROVISION_PREFIX"] = "s-" },
-		"http directory":      func(e map[string]string) { e["DIRECTORY_URL"] = "http://auth.example.test" },
+		"read-only files dir": func(e map[string]string) {
+			e["PASSWORD_SOURCE"], e["PASSWORDS_DIR"], e["BINDINGS_DIR"] = "files", "/nonexistent", t.TempDir()
+		},
+		"read-only bindings dir": func(e map[string]string) {
+			e["PASSWORD_SOURCE"], e["PASSWORDS_DIR"], e["BINDINGS_DIR"] = "files", t.TempDir(), "/nonexistent"
+		},
+		"no bindings dir": func(e map[string]string) { e["PASSWORD_SOURCE"], e["PASSWORDS_DIR"] = "files", t.TempDir() },
+		"bindings in the passwords dir": func(e map[string]string) {
+			d := t.TempDir()
+			e["PASSWORD_SOURCE"], e["PASSWORDS_DIR"], e["BINDINGS_DIR"] = "files", d, d+"/"
+		},
+		"bindings in the passwords secret": func(e map[string]string) { e["BINDINGS_SECRET"] = "phantasma-passwords" },
+		"bindings under the passwords path": func(e map[string]string) {
+			e["PASSWORD_SOURCE"], e["VAULT_ADDR"], e["VAULT_ROLE"] = "vault", "https://vault.example.test", "phantasma"
+			e["VAULT_BINDINGS_PREFIX"] = "/phantasma/"
+		},
+		"bad flag":        func(e map[string]string) { e["PROVISION"] = "maybe" },
+		"short interval":  func(e map[string]string) { e["RECONCILE_INTERVAL"] = "10s" },
+		"zero removals":   func(e map[string]string) { e["RECONCILE_MAX_REMOVALS"] = "0" },
+		"bad rebind flag": func(e map[string]string) { e["PROVISION_ALLOW_REBIND"] = "maybe" },
+		"bad removals":    func(e map[string]string) { e["RECONCILE_MAX_REMOVALS"] = "many" },
+		"bad prefix":      func(e map[string]string) { e["PROVISION_PREFIX"] = "sso/" },
+		"long prefix":     func(e map[string]string) { e["PROVISION_PREFIX"] = strings.Repeat("s", 21) },
+		"short prefix":    func(e map[string]string) { e["PROVISION_PREFIX"] = "s-" },
+		"http directory":  func(e map[string]string) { e["DIRECTORY_URL"] = "http://auth.example.test" },
 		"account is provisioner": func(e map[string]string) {
 			e["ACCOUNTS_FILE"] = write(t, t.TempDir(), "a.json", []byte(`{"a@example.test":"provisioner"}`))
 		},
 		"account has prefix": func(e map[string]string) {
 			e["ACCOUNTS_FILE"] = write(t, t.TempDir(), "a.json", []byte(`{"a@example.test":"sso-byhand"}`))
 		},
+		"account is owner": func(e map[string]string) {
+			e["OWNER_USERNAME"] = "owner"
+			e["ACCOUNTS_FILE"] = write(t, t.TempDir(), "a.json", []byte(`{"a@example.test":"owner"}`))
+		},
+		"account is provisioner key": func(e map[string]string) {
+			e["PROVISIONER_PASSWORD_KEY"] = "prov-key"
+			e["ACCOUNTS_FILE"] = write(t, t.TempDir(), "a.json", []byte(`{"a@example.test":"prov-key"}`))
+		},
+		"account is owner key": func(e map[string]string) {
+			e["OWNER_USERNAME"], e["OWNER_PASSWORD_KEY"] = "owner", "owner-key"
+			e["ACCOUNTS_FILE"] = write(t, t.TempDir(), "a.json", []byte(`{"a@example.test":"owner-key"}`))
+		},
+		"provisioner key is a path": func(e map[string]string) { e["PROVISIONER_PASSWORD_KEY"] = "../provisioner" },
+		"owner key is a path": func(e map[string]string) {
+			e["OWNER_USERNAME"], e["OWNER_PASSWORD_KEY"] = "owner", "../owner"
+		},
 		"provisioner prefixed": func(e map[string]string) { e["PROVISIONER_USERNAME"] = "sso-bot" },
 		"owner prefixed":       func(e map[string]string) { e["OWNER_USERNAME"] = "sso-owner" },
-		"no api token":         func(e map[string]string) { delete(e, "DIRECTORY_TOKEN_FILE") },
-		"no directory":         func(e map[string]string) { delete(e, "DIRECTORY") },
-		"unknown directory":    func(e map[string]string) { e["DIRECTORY"] = "ldap" },
-		"bad directory url":    func(e map[string]string) { e["DIRECTORY_URL"] = "ftp://x" },
-		"no group or map":      func(e map[string]string) { delete(e, "REQUIRED_GROUP") },
-		"missing role map":     func(e map[string]string) { e["ROLE_MAP_FILE"] = "/nope.json" },
+		"directory email with another claim": func(e map[string]string) {
+			e["OIDC_EMAIL_CLAIM"], e["OIDC_REQUIRE_VERIFIED_EMAIL"] = "upn", "false"
+		},
+		"no api token":      func(e map[string]string) { delete(e, "DIRECTORY_TOKEN_FILE") },
+		"no directory":      func(e map[string]string) { delete(e, "DIRECTORY") },
+		"unknown directory": func(e map[string]string) { e["DIRECTORY"] = "ldap" },
+		"bad directory url": func(e map[string]string) { e["DIRECTORY_URL"] = "ftp://x" },
+		"no group or map":   func(e map[string]string) { delete(e, "REQUIRED_GROUP") },
+		"missing role map":  func(e map[string]string) { e["ROLE_MAP_FILE"] = "/nope.json" },
 		"bad role map": func(e map[string]string) {
 			e["ROLE_MAP_FILE"] = write(t, t.TempDir(), "r.json", []byte(`{"rules":[]}`))
 		},
@@ -253,10 +308,21 @@ func TestLoadConfigProvision(t *testing.T) {
 		}
 	}
 	e = provisionEnv(t)
+	e["PROVISION_ALLOW_REBIND"] = "true"
 	e["ALLOW_INSECURE_HTTP"], e["DIRECTORY_URL"] = "true", "http://auth.example.test"
 	e["ACCOUNTS_FILE"] = write(t, t.TempDir(), "a.json", []byte(`{"a@example.test":"byhand"}`))
-	if c, err = load(e); err != nil || c.Accounts["a@example.test"] != "byhand" {
+	if c, err = load(e); err != nil || c.Accounts["a@example.test"] != "byhand" || !c.Provision.AllowRebind {
 		t.Fatalf("hand-made account beside provisioning: %v", err)
+	}
+	e = provisionEnv(t)
+	e["PASSWORD_SOURCE"], e["PASSWORDS_DIR"], e["BINDINGS_DIR"] = "files", t.TempDir(), t.TempDir()
+	if c, err = load(e); err != nil || c.BindingsDir != e["BINDINGS_DIR"] {
+		t.Fatalf("files with a bindings directory: %v", err)
+	}
+	e = provisionEnv(t)
+	e["PASSWORD_SOURCE"], e["VAULT_ADDR"], e["VAULT_ROLE"] = "vault", "https://vault.example.test", "phantasma"
+	if c, err = load(e); err != nil || c.BindingsVaultPrefix != "phantasma-bindings" {
+		t.Fatalf("vault with the default bindings path: %v", err)
 	}
 	e = provisionEnv(t)
 	e["PROVISION"] = "false"

@@ -66,11 +66,11 @@ func TestNotifyMode(t *testing.T) {
 	p.notify = NewNotifier(hook.srv.URL, hook.srv.Client())
 
 	// Created with the fallback role, and a person is asked to promote it.
-	boss, err := p.Ensure(ctx, "boss@example.com", "Boss", &rules[0])
+	boss, err := p.Ensure(ctx, "boss@example.com", "Boss", "sub-1", &rules[0])
 	if err != nil || f.ByName(boss).Role != "net" {
 		t.Fatalf("expected a Network Admin account pending promotion: %v", err)
 	}
-	if _, err := p.Ensure(ctx, "boss@example.com", "Boss", &rules[0]); err != nil {
+	if _, err := p.Ensure(ctx, "boss@example.com", "Boss", "sub-1", &rules[0]); err != nil {
 		t.Fatal(err)
 	}
 	if got := hook.actions(); len(got) != 1 || got[0] != "promote" {
@@ -82,12 +82,12 @@ func TestNotifyMode(t *testing.T) {
 
 	// After a person promotes it, nothing more is asked.
 	f.ByName(boss).Role = "super"
-	if _, err := p.Ensure(ctx, "boss@example.com", "Boss", &rules[0]); err != nil || len(hook.actions()) != 1 {
+	if _, err := p.Ensure(ctx, "boss@example.com", "Boss", "sub-1", &rules[0]); err != nil || len(hook.actions()) != 1 {
 		t.Fatalf("no notification expected once promoted: %v, %v", err, hook.actions())
 	}
 
 	// Moved to a lower group: demotion is requested, sign-in keeps working meanwhile.
-	if _, err := p.Ensure(ctx, "boss@example.com", "Boss", &rules[1]); err != nil {
+	if _, err := p.Ensure(ctx, "boss@example.com", "Boss", "sub-1", &rules[1]); err != nil {
 		t.Fatalf("sign-in should continue while demotion is pending: %v", err)
 	}
 
@@ -102,7 +102,7 @@ func TestNotifyMode(t *testing.T) {
 
 	// A lost Super Admin password cannot be reset without the owner: sign-in is refused.
 	delete(store.M, boss)
-	if _, err := p.Ensure(ctx, "boss@example.com", "Boss", &rules[0]); !errors.Is(err, ErrNeedsOwner) {
+	if _, err := p.Ensure(ctx, "boss@example.com", "Boss", "sub-1", &rules[0]); !errors.Is(err, ErrNeedsOwner) {
 		t.Fatalf("expected ErrNeedsOwner, got %v", err)
 	}
 }
@@ -150,7 +150,7 @@ func TestPendingPromotionKeepsGroupsInStep(t *testing.T) {
 	p, _ := newTestProvisioner(t, f, fakeDir{}, false)
 	p.cfg.Rules, p.cfg.SuperMode = rules, "notify"
 	p.notify = NewNotifier(hook.srv.URL, hook.srv.Client())
-	boss, _ := p.Ensure(ctx, "boss@example.com", "Boss", &rules[1])
+	boss, _ := p.Ensure(ctx, "boss@example.com", "Boss", "sub-1", &rules[1])
 	p.dir = fakeDir{Groups: map[string][]string{"unifi-superadmins": {"boss@example.com"}, "unifi-admins": {}}}
 	if err := p.reconcile(ctx); err != nil {
 		t.Fatal(err)

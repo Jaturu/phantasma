@@ -10,6 +10,7 @@ import (
 	"os"
 	"testing"
 
+	"github.com/jaturu/phantasma/src/internal/secrets"
 	"github.com/jaturu/phantasma/src/internal/testutil"
 	"github.com/jaturu/phantasma/src/internal/unifi"
 )
@@ -29,14 +30,14 @@ func TestLiveProvisioning(t *testing.T) {
 	store := testutil.NewMemStore(map[string]string{"provisioner": pw})
 	rules := []Rule{{Group: "admins", Role: "Network Admin", UniFiGroups: []string{"SSO Network Team"}},
 		{Group: "viewers", Role: "Network Viewer"}}
-	p := New(Config{Rules: rules, Prefix: "sso-", AdminUser: "provisioner"}, store, liveAdmins(base, "provisioner", store), nil, nil,
+	p := New(Config{Rules: rules, Prefix: "sso-", AdminUser: "provisioner"}, store, liveBindings(), liveAdmins(base, "provisioner", store), nil, nil,
 		testutil.FakeDir{Groups: map[string][]string{"admins": {}, "viewers": {"keep@example.com"}}})
 	ctx := context.Background()
-	keep, err := p.Ensure(ctx, "keep@example.com", "Keep Me", &rules[0])
+	keep, err := p.Ensure(ctx, "keep@example.com", "Keep Me", "sub-1", &rules[0])
 	if err != nil {
 		t.Fatal(err)
 	}
-	gone, err := p.Ensure(ctx, "gone@example.com", "Gone Soon", &rules[0])
+	gone, err := p.Ensure(ctx, "gone@example.com", "Gone Soon", "sub-1", &rules[0])
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -55,7 +56,7 @@ func TestLiveProvisioning(t *testing.T) {
 	}
 
 	delete(store.M, keep) // lost password is reset through the API
-	if _, err := p.Ensure(ctx, "keep@example.com", "Keep Me", &rules[0]); err != nil || !login(keep) {
+	if _, err := p.Ensure(ctx, "keep@example.com", "Keep Me", "sub-1", &rules[0]); err != nil || !login(keep) {
 		t.Fatalf("password reset failed: %v", err)
 	}
 
@@ -86,17 +87,17 @@ func TestLiveSuperAdmin(t *testing.T) {
 	store := testutil.NewMemStore(map[string]string{"provisioner": pw, "owner": opw})
 	rules := []Rule{{Group: "supers", Role: "Super Admin"}, {Group: "admins", Role: "Network Admin"}}
 	p := New(Config{Rules: rules, Prefix: "sso-", AdminUser: "provisioner", OwnerUser: "owner", SuperMode: "owner"},
-		store, liveAdmins(base, "provisioner", store), liveAdmins(base, "owner", store), nil,
+		store, liveBindings(), liveAdmins(base, "provisioner", store), liveAdmins(base, "owner", store), nil,
 		testutil.FakeDir{Groups: map[string][]string{"supers": {}, "admins": {"someone@example.com"}}})
 	ctx := context.Background()
-	boss, err := p.Ensure(ctx, "boss@example.com", "Boss", &rules[0])
+	boss, err := p.Ensure(ctx, "boss@example.com", "Boss", "sub-1", &rules[0])
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := p.Ensure(ctx, "boss@example.com", "Boss", &rules[1]); err != nil {
+	if _, err := p.Ensure(ctx, "boss@example.com", "Boss", "sub-1", &rules[1]); err != nil {
 		t.Fatalf("demote: %v", err)
 	}
-	if _, err := p.Ensure(ctx, "boss@example.com", "Boss", &rules[0]); err != nil {
+	if _, err := p.Ensure(ctx, "boss@example.com", "Boss", "sub-1", &rules[0]); err != nil {
 		t.Fatalf("promote: %v", err)
 	}
 	if err := p.reconcile(ctx); err != nil {
@@ -109,4 +110,8 @@ func TestLiveSuperAdmin(t *testing.T) {
 		}
 	}
 	t.Logf("created Super Admin %s, demoted, promoted, removed", boss)
+}
+
+func liveBindings() *secrets.Bindings {
+	return secrets.NewBindings(testutil.NewMemStore(map[string]string{}), nil)
 }

@@ -32,6 +32,7 @@ type Provisioner struct {
 	owner  *unifi.Admins // set only with SUPER_ADMIN_MODE=owner
 	notify *Notifier     // set only with SUPER_ADMIN_MODE=notify
 	store  secrets.Store
+	binds  *secrets.Bindings
 	dir    directory.Directory
 	mu     sync.Mutex
 	// ensured holds when each account last passed a sign-in, guarded by mu. Reconcile
@@ -40,10 +41,13 @@ type Provisioner struct {
 }
 
 // New returns a Provisioner. owner, notify and dir may be nil.
-func New(cfg Config, store secrets.Store, admins, owner *unifi.Admins, notify *Notifier, dir directory.Directory) *Provisioner {
-	return &Provisioner{cfg: cfg, store: store, admins: admins, owner: owner, notify: notify, dir: dir,
+func New(cfg Config, store secrets.Store, binds *secrets.Bindings, admins, owner *unifi.Admins, notify *Notifier, dir directory.Directory) *Provisioner {
+	return &Provisioner{cfg: cfg, store: store, binds: binds, admins: admins, owner: owner, notify: notify, dir: dir,
 		ensured: map[string]time.Time{}}
 }
+
+// Bindings returns the account bindings, which also cover hand-made accounts.
+func (p *Provisioner) Bindings() *secrets.Bindings { return p.binds }
 
 // HasDirectory reports whether departed people can be found and removed.
 func (p *Provisioner) HasDirectory() bool { return p.dir != nil }
@@ -51,12 +55,19 @@ func (p *Provisioner) HasDirectory() bool { return p.dir != nil }
 // RuleFor returns the rule that applies to a person in groups, or nil.
 func (p *Provisioner) RuleFor(groups []string) *Rule { return RuleFor(p.cfg.Rules, groups) }
 
-// UsernameFor derives a stable UniFi username from an email address.
-func UsernameFor(prefix, email string) string {
+// UsernameFor derives a stable UniFi username from an email address: the local part and
+// 64 bits of a hash of the whole address, so finding two addresses with one name is not practical.
+func UsernameFor(prefix, email string) string { return usernameFor(prefix, email, 8) }
+
+// legacyUsernameFor is the earlier form with 24 hash bits. Accounts made under it keep it.
+func legacyUsernameFor(prefix, email string) string { return usernameFor(prefix, email, 3) }
+
+func usernameFor(prefix, email string, hashBytes int) string {
 	local, _, _ := strings.Cut(email, "@")
+	room := min(40, 64-len(prefix)-1-2*hashBytes) // UniFi usernames here are at most 64 long
 	var b strings.Builder
 	for _, r := range strings.ToLower(local) {
-		if b.Len() >= 40 {
+		if b.Len() >= room {
 			break
 		}
 		switch {
@@ -65,7 +76,7 @@ func UsernameFor(prefix, email string) string {
 		}
 	}
 	sum := sha256.Sum256([]byte(strings.ToLower(email)))
-	return prefix + b.String() + "-" + hex.EncodeToString(sum[:3])
+	return prefix + b.String() + "-" + hex.EncodeToString(sum[:hashBytes])
 }
 
 func newPassword() string {
@@ -104,8 +115,16 @@ func (p *Provisioner) resolveRole(ctx context.Context, name string) (unifi.Role,
 	return r, nil
 }
 
-// Ensure returns the UniFi username for email with the account matching rule.
-func (p *Provisioner) Ensure(ctx context.Context, email, displayName string, rule *Rule) (string, error) {
+// ErrUnbound means an existing account has neither a stored password nor a binding, so
+// repairing it would hand it to whoever signs in first.
+var ErrUnbound = errors.New("account lost its password and identity binding")
+
+// Ensure returns the UniFi username for email with the account matching rule. An account
+// bound to another OIDC subject is refused before anything about it is changed.
+func (p *Provisioner) Ensure(ctx context.Context, email, displayName, sub string, rule *Rule) (string, error) {
+	if sub == "" {
+		return "", errors.New("ID token has no subject")
+	}
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	user := UsernameFor(p.cfg.Prefix, email)
@@ -117,10 +136,29 @@ func (p *Provisioner) Ensure(ctx context.Context, email, displayName string, rul
 	if err != nil {
 		return "", err
 	}
-	var acct *unifi.Account
-	for i := range admins {
-		if admins[i].Username == user {
-			acct = &admins[i]
+	find := func(name string) *unifi.Account {
+		for i := range admins {
+			if admins[i].Username == name {
+				return &admins[i]
+			}
+		}
+		return nil
+	}
+	acct := find(user)
+	if old := find(legacyUsernameFor(p.cfg.Prefix, email)); acct == nil && old != nil {
+		acct, user = old, old.Username
+	}
+
+	bound := false
+	if acct != nil {
+		switch owner, err := p.binds.Subject(ctx, user); {
+		case errors.Is(err, fs.ErrNotExist):
+		case err != nil:
+			return "", err
+		case owner != sub:
+			return "", secrets.ErrBoundElsewhere
+		default:
+			bound = true
 		}
 	}
 
@@ -140,8 +178,8 @@ func (p *Provisioner) Ensure(ctx context.Context, email, displayName string, rul
 		if err := p.store.SetPassword(ctx, user, pw); err != nil {
 			return "", err
 		}
-		// A new account starts unbound, whoever held the name before.
-		if err := p.store.RemovePassword(ctx, user+secrets.SubSuffix); err != nil {
+		// A binding left by an earlier holder of the name must not outlive a failed create.
+		if err := p.binds.Remove(ctx, user); err != nil {
 			return "", err
 		}
 		if displayName == "" {
@@ -154,6 +192,9 @@ func (p *Provisioner) Ensure(ctx context.Context, email, displayName string, rul
 		}
 		slog.Info("created UniFi account", "email", email, "user", user, "role", createAs.Name)
 		acct = &unifi.Account{ID: id, Username: user, Roles: []unifi.Role{createAs}}
+		if err := p.binds.Bind(ctx, user, sub); err != nil {
+			return "", err
+		}
 		if err := p.syncRole(ctx, *acct, role, email); err != nil {
 			return "", err
 		}
@@ -163,6 +204,10 @@ func (p *Provisioner) Ensure(ctx context.Context, email, displayName string, rul
 			return "", err // store trouble is not a lost password
 		}
 		if err != nil {
+			if !bound && !p.cfg.AllowRebind {
+				// The store was lost, so nothing shows whose account this is.
+				return "", fmt.Errorf("%w: %s", ErrUnbound, user)
+			}
 			// Account exists but its password was lost: reset it. UniFi first, so a
 			// failure leaves the entry missing and the next sign-in repairs again.
 			client, err := p.clientFor(ctx, acct.Super(), ownerAction{Action: "reset_password", Username: user, Email: email})
@@ -177,6 +222,11 @@ func (p *Provisioner) Ensure(ctx context.Context, email, displayName string, rul
 				return "", err
 			}
 			slog.Info("reset password for managed account", "user", user)
+		}
+		if !bound {
+			if err := p.binds.Bind(ctx, user, sub); err != nil {
+				return "", err
+			}
 		}
 		if err := p.syncRole(ctx, *acct, role, email); err != nil {
 			return "", err
@@ -291,9 +341,10 @@ func (p *Provisioner) desired(ctx context.Context) (map[string]*Rule, error) {
 		}
 		total += len(members)
 		for email := range members {
-			user := UsernameFor(p.cfg.Prefix, email)
-			if _, taken := out[user]; !taken { // earlier rules win
-				out[user] = rule
+			for _, user := range []string{UsernameFor(p.cfg.Prefix, email), legacyUsernameFor(p.cfg.Prefix, email)} {
+				if _, taken := out[user]; !taken { // earlier rules win
+					out[user] = rule
+				}
 			}
 		}
 	}
@@ -393,10 +444,8 @@ func (p *Provisioner) removeAccount(ctx context.Context, a unifi.Account) error 
 	if err := client.Remove(ctx, a.ID); err != nil {
 		return err
 	}
-	for _, key := range []string{a.Username, a.Username + secrets.SubSuffix} {
-		if err := p.store.RemovePassword(ctx, key); err != nil {
-			slog.Warn("removing stored entry failed", "user", a.Username, "err", err)
-		}
+	if err := errors.Join(p.store.RemovePassword(ctx, a.Username), p.binds.Remove(ctx, a.Username)); err != nil {
+		slog.Warn("removing stored entry failed", "user", a.Username, "err", err)
 	}
 	slog.Info("removed UniFi account", "user", a.Username)
 	return nil

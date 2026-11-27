@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"net/url"
 	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"time"
@@ -36,17 +37,21 @@ type Config struct {
 	Group        string   // REQUIRED_GROUP
 	// OIDC_REQUIRE_VERIFIED_EMAIL: default true, the token must carry email_verified=true
 	RequireVerifiedEmail bool
-	UniFiCertSHA256      []byte              // UNIFI_CERT_SHA256: optional pin of UniFi's certificate
+	UniFiCertSHA256      []byte              // UNIFI_CERT_SHA256: pin of UniFi's certificate
+	UniFiSkipVerify      bool                // UNIFI_INSECURE_SKIP_VERIFY: run without the pin
 	GatewayName          string              // GATEWAY_CERT_NAME
 	Accounts             map[string]string   // ACCOUNTS_FILE: email -> UniFi username
 	Source               string              // PASSWORD_SOURCE: files (default), kubernetes or vault
 	SecretsDir           string              // PASSWORDS_DIR: one file per UniFi username
 	PasswordsSecret      string              // PASSWORDS_SECRET, for PASSWORD_SOURCE=kubernetes
 	Vault                secrets.VaultConfig // VAULT_*: used when PASSWORD_SOURCE=vault
+	BindingsDir          string              // BINDINGS_DIR: with files, one file per bound username
+	BindingsSecret       string              // BINDINGS_SECRET, for PASSWORD_SOURCE=kubernetes
+	BindingsVaultPrefix  string              // VAULT_BINDINGS_PREFIX, for PASSWORD_SOURCE=vault
 	Provision            provision.Config    // PROVISION and friends
 	Directory            directory.Config    // DIRECTORY and DIRECTORY_*
 	CAFile               string              // ROOT_CA_FILE
-	ClientCAFile         string              // CLIENT_CA_FILE: CA for gateway client certificates, default ROOT_CA_FILE
+	ClientCAFile         string              // CLIENT_CA_FILE: CA for gateway client certificates
 	CertFile             string              // TLS_CERT_FILE
 	KeyFile              string              // TLS_KEY_FILE
 	ListenAddr           string              // LISTEN_ADDR, default :8443
@@ -83,7 +88,7 @@ func Load(getenv func(string) string) (*Config, error) {
 		GatewayName:  req("GATEWAY_CERT_NAME"),
 		Source:       strings.ToLower(opt("PASSWORD_SOURCE", "files")),
 		CAFile:       req("ROOT_CA_FILE"),
-		ClientCAFile: opt("CLIENT_CA_FILE", strings.TrimSpace(getenv("ROOT_CA_FILE"))),
+		ClientCAFile: req("CLIENT_CA_FILE"),
 		CertFile:     req("TLS_CERT_FILE"),
 		KeyFile:      req("TLS_KEY_FILE"),
 		ListenAddr:   opt("LISTEN_ADDR", ":8443"),
@@ -100,6 +105,9 @@ func Load(getenv func(string) string) (*Config, error) {
 		if c.UniFiCertSHA256, err = hex.DecodeString(pin); err != nil || len(c.UniFiCertSHA256) != 32 {
 			return nil, errors.New("UNIFI_CERT_SHA256 must be 64 hex characters")
 		}
+	}
+	if c.UniFiSkipVerify, err = flag(opt, "UNIFI_INSECURE_SKIP_VERIFY", false); err != nil {
+		return nil, err
 	}
 	secretFile := req("OIDC_CLIENT_SECRET_FILE")
 	accountsFile := opt("ACCOUNTS_FILE", "")
@@ -123,6 +131,10 @@ func Load(getenv func(string) string) (*Config, error) {
 	if err := loadProvision(c, getenv, req, opt, insecure); err != nil {
 		return nil, err
 	}
+	if k := c.Directory.Kind; c.EmailClaim != "email" && (k == "authentik" || k == "keycloak") {
+		// Reconcile would see no member's account as wanted and remove them all.
+		return nil, fmt.Errorf("DIRECTORY=%s lists people by their email attribute, so OIDC_EMAIL_CLAIM must be email", k)
+	}
 	if accountsFile == "" && !c.Provision.Enabled {
 		missing = append(missing, "ACCOUNTS_FILE")
 	}
@@ -134,6 +146,15 @@ func Load(getenv func(string) string) (*Config, error) {
 	}
 	if !strings.HasPrefix(c.ExternalURL, "https://") {
 		return nil, errors.New("EXTERNAL_URL must start with https://")
+	}
+	if !strings.HasPrefix(c.Upstream, "https://") {
+		return nil, errors.New("UNIFI_URL must start with https://")
+	}
+	if (c.UniFiCertSHA256 == nil) != c.UniFiSkipVerify {
+		return nil, errors.New("set UNIFI_CERT_SHA256, or UNIFI_INSECURE_SKIP_VERIFY=true to send passwords to UniFi unchecked, not both")
+	}
+	if c.RequireVerifiedEmail && c.EmailClaim != "email" {
+		return nil, errors.New("email_verified says nothing about another claim: with OIDC_EMAIL_CLAIM set, OIDC_REQUIRE_VERIFIED_EMAIL must be false")
 	}
 	if !insecure && !strings.HasPrefix(c.Issuer, "https://") {
 		return nil, errors.New("OIDC_ISSUER must start with https://, or set ALLOW_INSECURE_HTTP=true for testing")
@@ -162,9 +183,10 @@ func Load(getenv func(string) string) (*Config, error) {
 		}
 	}
 	if p := c.Provision; p.Enabled {
+		reserved := map[string]bool{p.AdminUser: true, p.OwnerUser: true, p.ProvisionKey: true, p.OwnerKey: true}
 		for email, user := range c.Accounts {
-			if user == p.AdminUser || strings.HasPrefix(user, p.Prefix) {
-				return nil, fmt.Errorf("account for %q must not be the provisioner or start with PROVISION_PREFIX", email)
+			if reserved[user] || strings.HasPrefix(user, p.Prefix) {
+				return nil, fmt.Errorf("account for %q must not be the provisioner, the owner, one of their password keys, or start with PROVISION_PREFIX", email)
 			}
 		}
 	}
@@ -197,10 +219,29 @@ func loadProvision(c *Config, getenv func(string) string, req func(string) strin
 	default:
 		return errors.New("PROVISION must be true or false")
 	}
-	if c.Source == "files" && c.SecretsDir != "" {
-		if err := (secrets.Files{Dir: c.SecretsDir}).Writable(); err != nil {
-			return err
+	// Bindings get a place of their own, so a reset of the passwords does not release accounts.
+	same := false
+	switch c.Source {
+	case "files":
+		c.BindingsDir = req("BINDINGS_DIR")
+		same = c.BindingsDir != "" && filepath.Clean(c.BindingsDir) == filepath.Clean(c.SecretsDir)
+		for _, dir := range []string{c.SecretsDir, c.BindingsDir} {
+			if dir == "" {
+				continue // reported as missing
+			}
+			if err := (secrets.Files{Dir: dir}).Writable(); err != nil {
+				return err
+			}
 		}
+	case "kubernetes":
+		c.BindingsSecret = opt("BINDINGS_SECRET", "phantasma-bindings")
+		same = c.BindingsSecret == c.PasswordsSecret
+	case "vault":
+		c.BindingsVaultPrefix = strings.Trim(opt("VAULT_BINDINGS_PREFIX", "phantasma-bindings"), "/")
+		same = c.BindingsVaultPrefix == c.Vault.Prefix
+	}
+	if same {
+		return errors.New("identity bindings must not share the passwords' directory, Secret or Vault path")
 	}
 	interval, err := time.ParseDuration(opt("RECONCILE_INTERVAL", "5m"))
 	if err != nil || interval < time.Minute {
@@ -209,6 +250,10 @@ func loadProvision(c *Config, getenv func(string) string, req func(string) strin
 	maxRemovals, err := strconv.Atoi(opt("RECONCILE_MAX_REMOVALS", "100"))
 	if err != nil || maxRemovals < 1 {
 		return errors.New("RECONCILE_MAX_REMOVALS must be a whole number of at least 1")
+	}
+	rebind, err := flag(opt, "PROVISION_ALLOW_REBIND", false)
+	if err != nil {
+		return err
 	}
 	var rules []provision.Rule
 	if f := opt("ROLE_MAP_FILE", ""); f != "" {
@@ -266,11 +311,15 @@ func loadProvision(c *Config, getenv func(string) string, req func(string) strin
 		AdminUser:    req("PROVISIONER_USERNAME"),
 		Interval:     interval,
 		MaxRemovals:  maxRemovals,
+		AllowRebind:  rebind,
 		ProvisionKey: opt("PROVISIONER_PASSWORD_KEY", strings.TrimSpace(getenv("PROVISIONER_USERNAME"))),
 	}
 	p := c.Provision
-	if !unifi.ValidUsername.MatchString(p.Prefix+"x") || len(p.Prefix) < 3 {
-		return errors.New("PROVISION_PREFIX needs at least 3 characters from letters, digits, '.', '_' and '-'")
+	if !unifi.ValidUsername.MatchString(p.Prefix+"x") || len(p.Prefix) < 3 || len(p.Prefix) > 20 {
+		return errors.New("PROVISION_PREFIX needs 3 to 20 characters from letters, digits, '.', '_' and '-'")
+	}
+	if !validKey(p.ProvisionKey) || (p.OwnerKey != "" && !validKey(p.OwnerKey)) {
+		return errors.New("PROVISIONER_PASSWORD_KEY and OWNER_PASSWORD_KEY may only use letters, digits, '.', '_' and '-'")
 	}
 	if strings.HasPrefix(p.AdminUser, p.Prefix) || (owner != "" && strings.HasPrefix(owner, p.Prefix)) {
 		return errors.New("PROVISIONER_USERNAME and OWNER_USERNAME must not start with PROVISION_PREFIX")
@@ -307,6 +356,11 @@ func loadDirectory(req func(string) string, opt func(string, string) string, ins
 	return d, nil
 }
 
+// validKey reports whether name is safe as a password store key, which may be a file name.
+func validKey(name string) bool {
+	return unifi.ValidUsername.MatchString(name) && name != "." && name != ".." && !strings.HasSuffix(name, secrets.SubSuffix)
+}
+
 func parseAccounts(raw []byte) (map[string]string, error) {
 	var in map[string]string
 	if err := json.Unmarshal(raw, &in); err != nil {
@@ -314,12 +368,15 @@ func parseAccounts(raw []byte) (map[string]string, error) {
 	}
 	out := make(map[string]string, len(in))
 	for email, user := range in {
-		if !unifi.ValidUsername.MatchString(user) || user == "." || user == ".." || strings.HasSuffix(user, secrets.SubSuffix) {
+		if !validKey(user) {
 			return nil, fmt.Errorf("account for %q has an invalid UniFi username", email)
 		}
-		key := strings.ToLower(strings.TrimSpace(email))
-		if !strings.Contains(key, "@") {
+		key, ok := directory.NormalizeEmail(email)
+		if !ok || !strings.Contains(key, "@") {
 			return nil, fmt.Errorf("ACCOUNTS_FILE key %q is not an email address", email)
+		}
+		if _, dup := out[key]; dup {
+			return nil, fmt.Errorf("ACCOUNTS_FILE lists %q more than once", key)
 		}
 		out[key] = user
 	}

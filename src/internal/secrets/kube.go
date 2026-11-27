@@ -54,7 +54,8 @@ func NewKubeSecret(name string) (*KubeSecret, error) {
 		name:      name,
 		tokenFile: saDir + "/token",
 		client: &http.Client{Timeout: 10 * time.Second,
-			Transport: &http.Transport{TLSClientConfig: &tls.Config{RootCAs: pool, MinVersion: tls.VersionTLS12}}},
+			Transport:     &http.Transport{TLSClientConfig: &tls.Config{RootCAs: pool, MinVersion: tls.VersionTLS12}},
+			CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }},
 	}, nil
 }
 

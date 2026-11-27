@@ -35,7 +35,8 @@ jobs:
   test:
     runs-on: ubuntu-latest
     timeout-minutes: 15
-    container: docker.io/library/golang:1.27-bookworm
+    # Same digest as the Dockerfile build stage. Update both together.
+    container: docker.io/library/golang:1.27-bookworm@sha256:ce59b41415e2524ae99926fe1f37ce48ba8c194dcbd2a56a65436cdcefa2bd34
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Format

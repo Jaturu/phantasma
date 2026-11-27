@@ -10,6 +10,7 @@ import (
 	"net/http/httptest"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/jaturu/phantasma/src/internal/testutil"
@@ -203,5 +204,47 @@ func TestAuthentikPagingIsBounded(t *testing.T) {
 	next = func(page int) int { return page + 1 } // never reaches the end
 	if _, err := g.Members(context.Background(), "g"); err == nil || !strings.Contains(err.Error(), "pages") {
 		t.Fatalf("endless pages: %v", err)
+	}
+}
+
+// A redirect is not followed, so the Keycloak client secret is not resent elsewhere.
+func TestDirectoryDoesNotFollowRedirects(t *testing.T) {
+	var leaked atomic.Bool
+	other := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { leaked.Store(true) }))
+	defer other.Close()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, other.URL+r.URL.Path, http.StatusTemporaryRedirect)
+	}))
+	defer srv.Close()
+	secret := write(t, t.TempDir(), "s", []byte("kc-secret"))
+	for _, cfg := range []Config{
+		{Kind: "keycloak", URL: srv.URL, Realm: "main", ClientID: "phantasma", ClientSecretFile: secret},
+		{Kind: "authentik", URL: srv.URL, TokenFile: secret},
+		{Kind: "http", URL: srv.URL, TokenFile: secret},
+	} {
+		if _, err := New(cfg, srv.Client()).Members(context.Background(), "unifi-admins"); err == nil {
+			t.Fatalf("%s: a redirected request should fail", cfg.Kind)
+		}
+	}
+	if leaked.Load() {
+		t.Fatal("a request followed a redirect to another host")
+	}
+}
+
+func TestNormalizeEmail(t *testing.T) {
+	if e, ok := NormalizeEmail(" Alice@Example.test "); !ok || e != "alice@example.test" {
+		t.Fatalf("got %q, %v", e, ok)
+	}
+	// U+0130 and the Kelvin sign lowercase to ASCII letters, and a space or control splits nothing safely.
+	for _, bad := range []string{"al\u0130ce@example.test", "\u212aate@example.test", "a b@example.test", "a\x00@example.test"} {
+		if e, ok := NormalizeEmail(bad); ok {
+			t.Fatalf("accepted %q as %q", bad, e)
+		}
+	}
+	out := map[string]bool{}
+	addEmail(out, "al\u0130ce@example.test")
+	addEmail(out, "")
+	if len(out) != 0 {
+		t.Fatalf("directory kept %v", out)
 	}
 }

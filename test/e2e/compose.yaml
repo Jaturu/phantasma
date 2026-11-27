@@ -53,6 +53,7 @@ services:
     environment:
       EXTERNAL_URL: https://unifi.test:18443
       UNIFI_URL: https://unifi:443
+      UNIFI_INSECURE_SKIP_VERIFY: "true" # UniFi makes its certificate at first start
       UNIFI_HOST: unifi.test
       OIDC_ISSUER: http://auth.test:9000/application/o/phantasma/
       ALLOW_INSECURE_HTTP: "true" # the test network has no TLS for authentik
@@ -62,6 +63,7 @@ services:
       GATEWAY_CERT_NAME: gateway.e2e.test
       PASSWORD_SOURCE: files
       PASSWORDS_DIR: /etc/phantasma/passwords
+      BINDINGS_DIR: /etc/phantasma/bindings
       PROVISION: "true"
       PROVISIONER_USERNAME: provisioner
       OWNER_USERNAME: owner
@@ -72,5 +74,6 @@ services:
       DIRECTORY_URL: http://auth.test:9000
       DIRECTORY_TOKEN_FILE: /etc/phantasma/directory-token
       ROOT_CA_FILE: /pki/ca.crt
+      CLIENT_CA_FILE: /pki/ca.crt
       TLS_CERT_FILE: /pki/phantasma.e2e.test.crt
       TLS_KEY_FILE: /pki/phantasma.e2e.test.key

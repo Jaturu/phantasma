@@ -60,7 +60,7 @@ func run() error {
 	if pin := cfg.UniFiCertSHA256; pin != nil {
 		unifiClient = func() *http.Client { return unifi.NewPinnedClient(pin) }
 	} else {
-		slog.Warn("UNIFI_CERT_SHA256 not set: UniFi's certificate is not checked")
+		slog.Warn("UNIFI_INSECURE_SKIP_VERIFY=true: UniFi's certificate is not checked")
 	}
 	publicRoots, err := server.LoadPublicPool(cfg.CAFile)
 	if err != nil {
@@ -143,6 +143,21 @@ func newProvisioner(cfg *config.Config, passwords secrets.Source, idpHTTP, hookH
 	if pc.SuperMode == "notify" {
 		notifier = provision.NewNotifier(pc.Webhook, hookHTTP)
 	}
-	return provision.New(pc, store, admin(pc.AdminUser, pc.ProvisionKey), owner, notifier,
+	var binds secrets.Store
+	switch cfg.Source {
+	case "vault":
+		vc := cfg.Vault
+		vc.Prefix = cfg.BindingsVaultPrefix
+		binds = secrets.NewVault(vc, idpHTTP)
+	case "kubernetes":
+		ks, err := secrets.NewKubeSecret(cfg.BindingsSecret)
+		if err != nil {
+			return nil, err
+		}
+		binds = ks
+	default:
+		binds = secrets.Files{Dir: cfg.BindingsDir}
+	}
+	return provision.New(pc, store, secrets.NewBindings(binds, store), admin(pc.AdminUser, pc.ProvisionKey), owner, notifier,
 		directory.New(cfg.Directory, idpHTTP)), nil
 }

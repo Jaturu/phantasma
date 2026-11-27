@@ -35,6 +35,7 @@ type Config struct {
 	Webhook      string        // NOTIFY_WEBHOOK_URL
 	Interval     time.Duration // RECONCILE_INTERVAL
 	MaxRemovals  int           // RECONCILE_MAX_REMOVALS: accounts one run may remove, 0 for no limit
+	AllowRebind  bool          // PROVISION_ALLOW_REBIND: repair accounts that lost password and binding
 }
 
 // RuleFor returns the first rule whose group the person is in, in file order.

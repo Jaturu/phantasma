@@ -4,10 +4,10 @@ With automatic accounts, nobody creates or deletes UniFi admins by hand. Group m
 
 - First sign-in: when a group member without a UniFi account comes through `/sso/`, phantasma creates a local admin for them, generates a 256-bit random password, stores it, and signs them in.
 - Leaving: every `RECONCILE_INTERVAL`, phantasma asks the configured directory for each mapped group's active members, then deactivates and deletes every managed UniFi account whose person is no longer in it, along with the stored password. The gateway already blocks them on their next request, so this is cleanup.
-- Naming: managed accounts are `<PROVISION_PREFIX><email local part>-<6 hex characters from a hash of the email>`, for example `sso-alice-3f2a9c`, with the display name from the ID token and last name `(SSO)`. Only accounts with the prefix are ever removed, so the owner, the provisioner, break-glass and hand-made admins are never touched.
-- Binding: at its first sign-in an account is tied to that person's OIDC subject (`sub`), stored beside the password under `<username>.sub`. From then on only that subject can use the account, even if someone else's token carries the same email. This covers hand-made accounts too while `PROVISION=true`. The binding is removed with the account.
+- Naming: managed accounts are `<PROVISION_PREFIX><email local part>-<16 hex characters from a hash of the email>`, for example `sso-alice-3f2a9c41d07be865`, with the display name from the ID token and last name `(SSO)`. Accounts created by earlier versions carry 6 hex characters and keep that name. Only accounts with the prefix are ever removed, so the owner, the provisioner, break-glass and hand-made admins are never touched.
+- Binding: at its first sign-in an account is tied to that person's OIDC subject (`sub`), stored under the username in a binding store kept apart from the passwords. From then on only that subject can use the account, even if someone else's token carries the same email. This covers hand-made accounts too while `PROVISION=true`. The binding is removed with the account.
 - Safety: if a group lookup fails, a mapped group does not exist, or every mapped group comes back empty, nothing is removed and the error is logged. One empty group among several is taken at its word, so its members' accounts are removed. A run removes at most `RECONCILE_MAX_REMOVALS` accounts, 100 by default.
-- Repair: if a managed account exists but its stored password is missing, phantasma sets a new password through UniFi's API at the next sign-in.
+- Repair: if a managed account exists but its stored password is missing, phantasma sets a new password through UniFi's API at the next sign-in of the bound person. If the binding is missing too, nothing shows whose account it is, so the sign-in is refused until an administrator steps in. See [Losing the password store](#losing-the-password-store).
 
 UniFi's permissions shape this. Only the owner can create Super Admins. A Super Admin can create admins with a custom role. API keys cannot create admins at all. So phantasma logs in as a dedicated Super Admin, and the accounts it creates get a custom role.
 
@@ -15,7 +15,7 @@ UniFi's permissions shape this. Only the owner can create Super Admins. A Super 
 
 2. From the owner account, create the provisioning account: a local Super Admin named `provisioner` (no `sso-` prefix) with a generated password. Nobody signs in with it. Treat it like break-glass.
 
-3. Choose a writable password store. Outside Kubernetes, `PASSWORD_SOURCE=files` with `PASSWORDS_DIR` on a writable volume also works: phantasma writes each password atomically with mode 0600, and refuses to start if the directory is not writable.
+3. Choose a writable password store. Bindings go to a second place of the same kind, so resetting the passwords does not release the accounts. Outside Kubernetes, `PASSWORD_SOURCE=files` with `PASSWORDS_DIR` and `BINDINGS_DIR` on writable volumes also works: phantasma writes each entry atomically with mode 0600, and refuses to start if either directory is not writable or both are the same.
 
    With `PASSWORD_SOURCE=kubernetes`, phantasma reads and writes the `phantasma-passwords` Secret through the Kubernetes API, so a new password is usable at once instead of after a volume refresh. Create the Secret with only the provisioner's password:
 
@@ -26,20 +26,29 @@ UniFi's permissions shape this. Only the owner can create Super Admins. A Super 
    type: Opaque
    stringData:
      provisioner: <provisioner's generated password>
+   ---
+   apiVersion: v1
+   kind: Secret
+   metadata: { name: phantasma-bindings, namespace: unifi }
+   type: Opaque
    ```
 
-   Keep it in sops like the others. Once provisioning runs, the Secret also holds the managed accounts' passwords, so reapplying the original file from Git would delete them. Apply it once, or leave it out of automated sync after the first apply. Lost passwords are not a disaster: phantasma resets any managed account whose password is missing.
+   `phantasma-bindings` starts empty and holds no secret values, only which identity owns which account. Create it once and keep it out of any sync that would overwrite it.
+
+   Keep `phantasma-passwords` in sops like the others. Once provisioning runs, it also holds the managed accounts' passwords, so reapplying the original file from Git would delete them. Apply it once, or leave it out of automated sync after the first apply. If it is reset anyway, each person gets a new password at their next sign-in, as long as `phantasma-bindings` is intact. See [Losing the password store](#losing-the-password-store).
 
    With `PASSWORD_SOURCE=vault`, store the provisioner's password at `secret/phantasma/provisioner` and widen the policy so phantasma can write and delete its own entries:
 
    ```sh
    vault policy write phantasma - <<'POLICY'
-   path "secret/data/phantasma/*"     { capabilities = ["create", "read", "update"] }
-   path "secret/metadata/phantasma/*" { capabilities = ["delete"] }
+   path "secret/data/phantasma/*"              { capabilities = ["create", "read", "update"] }
+   path "secret/metadata/phantasma/*"          { capabilities = ["delete"] }
+   path "secret/data/phantasma-bindings/*"     { capabilities = ["create", "read", "update"] }
+   path "secret/metadata/phantasma-bindings/*" { capabilities = ["delete"] }
    POLICY
    ```
 
-4. With `PASSWORD_SOURCE=kubernetes`, allow phantasma to read and update that one Secret and nothing else:
+4. With `PASSWORD_SOURCE=kubernetes`, allow phantasma to read and update those two Secrets and nothing else:
 
    ```yaml
    apiVersion: rbac.authorization.k8s.io/v1
@@ -48,7 +57,7 @@ UniFi's permissions shape this. Only the owner can create Super Admins. A Super 
    rules:
      - apiGroups: [""]
        resources: [secrets]
-       resourceNames: [phantasma-passwords]
+       resourceNames: [phantasma-passwords, phantasma-bindings]
        verbs: [get, patch]
    ---
    apiVersion: rbac.authorization.k8s.io/v1
@@ -172,11 +181,11 @@ Each request is sent once and repeated at most once a day until it is done. A fa
 
 ```json
 {
-  "text": "phantasma needs an administrator: Change the role of UniFi account sso-boss-3f2a9c (boss@example.com) to Super Admin.",
+  "text": "phantasma needs an administrator: Change the role of UniFi account sso-boss-3f2a9c41d07be865 (boss@example.com) to Super Admin.",
   "content": "same as text",
   "event": "phantasma.owner_action_needed",
   "action": "promote",
-  "username": "sso-boss-3f2a9c",
+  "username": "sso-boss-3f2a9c41d07be865",
   "email": "boss@example.com",
   "role": "Super Admin"
 }
@@ -196,3 +205,19 @@ The person making the change does it from the owner account in Admins & Users. T
    | Remove them from the group in your identity provider | Within `RECONCILE_INTERVAL` the log shows `removed UniFi account` and the account is gone |
    | Move someone to another mapped group | At their next sign-in, or within `RECONCILE_INTERVAL`, the log shows `changed UniFi role` and their UniFi groups follow |
    | Owner, provisioner and break-glass admins | Untouched |
+
+## Losing the password store
+
+Passwords and bindings are kept apart: `PASSWORDS_SECRET` and `BINDINGS_SECRET`, `PASSWORDS_DIR` and `BINDINGS_DIR`, or `VAULT_PATH_PREFIX` and `VAULT_BINDINGS_PREFIX`. What happens at the next sign-in depends on what was lost:
+
+- Passwords lost, bindings kept: the bound person gets a new password and signs in. Anyone else is refused. Nothing needs doing, apart from putting back the provisioner's and the owner's passwords.
+- Bindings lost, passwords kept: each account is bound again to the first identity that signs in with its email.
+- Both lost: the sign-in is refused and the log says `account needs an administrator`. phantasma cannot tell the account's owner from another identity with the same email, so it does not guess.
+
+To recover from losing both, pick one:
+
+- Restore the binding store from a backup.
+- Delete the affected `sso-` accounts in UniFi. Each person gets a new account at their next sign-in.
+- Set `PROVISION_ALLOW_REBIND=true` for a short time. Each account then goes to the first identity that signs in with its email, with a new password. Use it only if no two identities in your provider can carry the same email, and remove the setting once people are back in.
+
+Versions before the separate binding store kept bindings in the password store as `<username>.sub`. Each one is moved to the binding store the first time its account is used, so an upgrade needs no manual step.

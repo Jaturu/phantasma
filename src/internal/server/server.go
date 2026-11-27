@@ -21,6 +21,7 @@ import (
 	"golang.org/x/oauth2"
 
 	"github.com/jaturu/phantasma/src/internal/config"
+	"github.com/jaturu/phantasma/src/internal/directory"
 	"github.com/jaturu/phantasma/src/internal/provision"
 	"github.com/jaturu/phantasma/src/internal/secrets"
 )
@@ -38,7 +39,7 @@ type Server struct {
 	unifi     *http.Client
 	passwords secrets.Source
 	prov      *provision.Provisioner // nil unless PROVISION=true
-	bindings  secrets.Store          // set when the password store is writable
+	bindings  *secrets.Bindings      // nil without provisioning, which brings the writable store
 	bindMu    sync.Mutex
 }
 
@@ -48,9 +49,9 @@ func New(oidcCtx context.Context, cfg *config.Config, unifi *http.Client, passwo
 	if err != nil {
 		return nil, err
 	}
-	bindings, _ := passwords.(secrets.Store)
-	if prov == nil {
-		bindings = nil // without provisioning the store is not known to be writable
+	var bindings *secrets.Bindings
+	if prov != nil {
+		bindings = prov.Bindings()
 	}
 	return &Server{
 		bindings: bindings,
@@ -137,7 +138,13 @@ func (s *Server) callback(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "forbidden", http.StatusForbidden)
 		return
 	}
-	s.unifiLogin(w, r, strings.ToLower(strings.TrimSpace(claims.Email)), claims.Name, idt.Subject, rule)
+	email, ok := directory.NormalizeEmail(claims.Email)
+	if !ok {
+		slog.Warn("email claim has characters outside ASCII", "sub", idt.Subject)
+		http.Error(w, "forbidden", http.StatusForbidden)
+		return
+	}
+	s.unifiLogin(w, r, email, claims.Name, idt.Subject, rule)
 }
 
 // checkBinding ties the UniFi account to the first OIDC subject that uses it.
@@ -147,7 +154,7 @@ func (s *Server) checkBinding(ctx context.Context, user, sub string) error {
 	}
 	s.bindMu.Lock()
 	defer s.bindMu.Unlock()
-	return secrets.CheckBinding(ctx, s.bindings, user, sub)
+	return s.bindings.Check(ctx, user, sub)
 }
 
 func (s *Server) unifiLogin(w http.ResponseWriter, r *http.Request, email, name, sub string, rule *provision.Rule) {
@@ -156,7 +163,16 @@ func (s *Server) unifiLogin(w http.ResponseWriter, r *http.Request, email, name,
 	case ok:
 	case s.prov != nil && rule != nil && email != "":
 		var err error
-		if user, err = s.prov.Ensure(r.Context(), email, name, rule); errors.Is(err, provision.ErrNeedsOwner) {
+		user, err = s.prov.Ensure(r.Context(), email, name, sub, rule)
+		if errors.Is(err, secrets.ErrBoundElsewhere) {
+			slog.Warn("account is bound to another identity", "email", email, "sub", sub)
+			http.Error(w, "forbidden", http.StatusForbidden)
+			return
+		} else if errors.Is(err, provision.ErrUnbound) {
+			slog.Error("account needs an administrator: delete it in UniFi or set PROVISION_ALLOW_REBIND", "email", email, "sub", sub, "err", err)
+			http.Error(w, "Your UniFi account has to be restored by an administrator before you can sign in.", http.StatusForbidden)
+			return
+		} else if errors.Is(err, provision.ErrNeedsOwner) {
 			slog.Warn("sign-in waits on the UniFi owner", "email", email, "err", err)
 			http.Error(w, "Your UniFi account needs a change only the UniFi owner can make. "+
 				"An administrator has to complete it before you can sign in.", http.StatusForbidden)
@@ -234,7 +250,8 @@ type userClaims struct {
 func readClaims(raw map[string]any, cfg *config.Config) userClaims {
 	str := func(k string) string { v, _ := raw[k].(string); return v }
 	c := userClaims{Email: str(cfg.EmailClaim), Name: str(cfg.NameClaim)}
-	c.Verified = raw["email_verified"] == true || raw["email_verified"] == "true"
+	// email_verified describes the email claim only, so it does not vouch for another one.
+	c.Verified = cfg.EmailClaim == "email" && (raw["email_verified"] == true || raw["email_verified"] == "true")
 	switch g := raw[cfg.GroupsClaim].(type) {
 	case []any:
 		for _, v := range g {

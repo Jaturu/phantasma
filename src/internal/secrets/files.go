@@ -55,11 +55,11 @@ func (f Files) RemovePassword(_ context.Context, user string) error {
 	return err
 }
 
-// Writable reports whether provisioning can store passwords in this directory.
+// Writable reports whether provisioning can write entries in this directory.
 func (f Files) Writable() error {
 	tmp, err := os.CreateTemp(f.Dir, ".probe-")
 	if err != nil {
-		return fmt.Errorf("PASSWORDS_DIR is not writable, as with a mounted Secret. Use a writable volume, kubernetes or vault: %w", err)
+		return fmt.Errorf("%s is not writable, as with a mounted Secret. Use a writable volume, kubernetes or vault: %w", f.Dir, err)
 	}
 	tmp.Close()
 	return os.Remove(tmp.Name())

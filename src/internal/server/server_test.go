@@ -201,7 +201,8 @@ func provisioner(f *testutil.FakeUniFi, store *testutil.MemStore, rule provision
 		func(ctx context.Context) (string, error) { return store.Password(ctx, "provisioner") })
 	cfg := provision.Config{Enabled: true, Rules: []provision.Rule{rule}, Prefix: "sso-", AdminUser: "provisioner",
 		Interval: time.Minute, SuperMode: "deny"}
-	return provision.New(cfg, store, admins, nil, nil, testutil.FakeDir{})
+	binds := secrets.NewBindings(testutil.NewMemStore(map[string]string{}), store)
+	return provision.New(cfg, store, binds, admins, nil, nil, testutil.FakeDir{})
 }
 
 func TestSignInSuccess(t *testing.T) {
@@ -238,6 +239,11 @@ func TestCallbackRejects(t *testing.T) {
 		{"expired token", func(h *harness, _ **http.Cookie, _ *string) { h.withClaim("exp", time.Now().Add(-time.Hour).Unix()) }, http.StatusForbidden},
 		{"bad signature", func(h *harness, _ **http.Cookie, _ *string) { h.oidc.signer, _ = rsa.GenerateKey(rand.Reader, 2048) }, http.StatusForbidden},
 		{"not in group", func(h *harness, _ **http.Cookie, _ *string) { h.withClaim("groups", []string{"staff"}) }, http.StatusForbidden},
+		{"unicode email", func(h *harness, _ **http.Cookie, _ *string) { h.withClaim("email", "al\u0130ce@example.test") }, http.StatusForbidden},
+		{"verified flag for another claim", func(h *harness, _ **http.Cookie, _ *string) {
+			h.s.cfg.EmailClaim = "upn"
+			h.withClaim("upn", "alice@example.test")
+		}, http.StatusForbidden},
 		{"unmapped email", func(h *harness, _ **http.Cookie, _ *string) { h.withClaim("email", "bob@example.test") }, http.StatusForbidden},
 	}
 	for _, tc := range tests {
@@ -419,15 +425,16 @@ func TestAccountBoundToSubject(t *testing.T) {
 	f := testutil.NewFakeUniFi(t)
 	store := testutil.NewMemStore(map[string]string{"provisioner": "prov-pw"})
 	h.s.prov = provisioner(f, store, provision.Rule{Group: "unifi-admins", Role: "Network Admin"})
-	h.s.passwords, h.s.bindings = store, store
+	h.s.passwords, h.s.bindings = store, h.s.prov.Bindings()
 	h.s.cfg.Accounts = map[string]string{}
 	h.s.cfg.Upstream = f.Srv.URL
 	user := provision.UsernameFor("sso-", "alice@example.test")
+	bound := func() string { sub, _ := h.s.bindings.Subject(context.Background(), user); return sub }
 	signIn := func() int {
 		c, state := h.begin(t)
 		return h.finish(t, c, state).Code
 	}
-	if signIn() != http.StatusFound || store.M[user+secrets.SubSuffix] != "u1" {
+	if signIn() != http.StatusFound || bound() != "u1" {
 		t.Fatalf("first sign-in should bind the account: %v", store.M)
 	}
 	if signIn() != http.StatusFound {
@@ -437,9 +444,17 @@ func TestAccountBoundToSubject(t *testing.T) {
 	if signIn() != http.StatusForbidden {
 		t.Fatal("another subject with the same email got the account")
 	}
-	h.s.bindings = failingStore{store}
+	h.withClaim("sub", "u1")
+	h.s.bindings = secrets.NewBindings(failingStore{store}, nil)
 	if signIn() != http.StatusInternalServerError {
 		t.Fatal("an unreadable binding must not let the sign-in through")
+	}
+	h.s.bindings = h.s.prov.Bindings()
+	h.withClaim("sub", "someone-else")
+	delete(store.M, user) // store lost: nobody is given the account without an operator
+	_ = h.s.bindings.Remove(context.Background(), user)
+	if signIn() != http.StatusForbidden || store.M[user] != "" {
+		t.Fatal("an account that lost password and binding was handed out")
 	}
 }
 
