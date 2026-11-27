@@ -34,6 +34,7 @@ type Config struct {
 	SuperMode    string        // SUPER_ADMIN_MODE: owner, notify or deny
 	Webhook      string        // NOTIFY_WEBHOOK_URL
 	Interval     time.Duration // RECONCILE_INTERVAL
+	MaxRemovals  int           // RECONCILE_MAX_REMOVALS: accounts one run may remove, 0 for no limit
 }
 
 // RuleFor returns the first rule whose group the person is in, in file order.

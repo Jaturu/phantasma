@@ -9,6 +9,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
+	"io/fs"
 	"net/http"
 	"net/url"
 	"os"
@@ -107,6 +109,9 @@ func (v *Vault) read(ctx context.Context, tok, user string) (string, int, error)
 	}
 	path := "/v1/" + url.PathEscape(v.cfg.KVMount) + "/data/" + v.cfg.Prefix + "/" + url.PathEscape(user)
 	status, err := v.do(ctx, http.MethodGet, path, tok, nil, &out)
+	if status == http.StatusNotFound {
+		return "", status, fmt.Errorf("vault entry for %s: %w", user, fs.ErrNotExist)
+	}
 	if err != nil {
 		return "", status, fmt.Errorf("vault read for %s (status %d): %w", user, status, err)
 	}
@@ -133,7 +138,7 @@ func (v *Vault) write(ctx context.Context, method, kind, user string, body []byt
 	if err != nil {
 		return err
 	}
-	path := "/v1/" + v.cfg.KVMount + kind + v.cfg.Prefix + "/" + user
+	path := "/v1/" + url.PathEscape(v.cfg.KVMount) + kind + v.cfg.Prefix + "/" + url.PathEscape(user)
 	var ignored json.RawMessage
 	status, err := v.do(ctx, method, path, tok, body, &ignored)
 	if status == http.StatusNoContent {
@@ -163,5 +168,5 @@ func (v *Vault) do(ctx context.Context, method, path, tok string, body []byte, o
 	if resp.StatusCode != http.StatusOK {
 		return resp.StatusCode, errors.New("unexpected response")
 	}
-	return resp.StatusCode, json.NewDecoder(resp.Body).Decode(out)
+	return resp.StatusCode, json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(out)
 }

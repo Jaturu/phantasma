@@ -55,6 +55,8 @@ services:
       UNIFI_URL: https://unifi:443
       UNIFI_HOST: unifi.test
       OIDC_ISSUER: http://auth.test:9000/application/o/phantasma/
+      ALLOW_INSECURE_HTTP: "true" # the test network has no TLS for authentik
+      OIDC_REQUIRE_VERIFIED_EMAIL: "false" # test users have no verified email
       OIDC_CLIENT_ID: "${SSO_CLIENT_ID}"
       OIDC_CLIENT_SECRET_FILE: /etc/phantasma/client-secret
       GATEWAY_CERT_NAME: gateway.e2e.test

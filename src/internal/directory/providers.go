@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/url"
 	"os"
@@ -35,7 +36,10 @@ func (a authentik) Members(ctx context.Context, group string) (map[string]bool, 
 		return nil, fmt.Errorf("group %q does not exist", group)
 	}
 	out := map[string]bool{}
-	for page := 1; page > 0; {
+	for page, n := 1, 0; page > 0; n++ {
+		if n >= maxPages {
+			return nil, fmt.Errorf("group %q: more than %d pages", group, maxPages)
+		}
 		var res struct {
 			Pagination struct {
 				Next int `json:"next"`
@@ -51,7 +55,11 @@ func (a authentik) Members(ctx context.Context, group string) (map[string]bool, 
 		for _, r := range res.Results {
 			addEmail(out, r.Email)
 		}
-		page = res.Pagination.Next
+		next := res.Pagination.Next
+		if next != 0 && next <= page {
+			return nil, fmt.Errorf("group %q: paging does not advance", group)
+		}
+		page = next
 	}
 	return out, nil
 }
@@ -83,7 +91,7 @@ func (k keycloak) token(ctx context.Context) (string, error) {
 	var out struct {
 		AccessToken string `json:"access_token"`
 	}
-	if resp.StatusCode != http.StatusOK || json.NewDecoder(resp.Body).Decode(&out) != nil || out.AccessToken == "" {
+	if resp.StatusCode != http.StatusOK || json.NewDecoder(io.LimitReader(resp.Body, maxReply)).Decode(&out) != nil || out.AccessToken == "" {
 		return "", fmt.Errorf("keycloak token request: status %d", resp.StatusCode)
 	}
 	return out.AccessToken, nil
@@ -114,6 +122,9 @@ func (k keycloak) Members(ctx context.Context, group string) (map[string]bool, e
 	out := map[string]bool{}
 	const page = 100
 	for first := 0; ; first += page {
+		if first >= maxPages*page {
+			return nil, fmt.Errorf("group %q: more than %d pages", group, maxPages)
+		}
 		var users []struct {
 			Email   string `json:"email"`
 			Enabled bool   `json:"enabled"`

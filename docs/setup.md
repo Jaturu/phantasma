@@ -182,7 +182,7 @@ apiVersion: apps/v1
 kind: Deployment
 metadata: { name: phantasma, namespace: unifi }
 spec:
-  replicas: 1
+  replicas: 1 # keep at 1: account changes are serialized inside one process
   selector: { matchLabels: { app: phantasma } }
   template:
     metadata: { labels: { app: phantasma } }
@@ -351,6 +351,7 @@ This step uses authentik's outpost as the forward-auth service. With another ser
 
 1. Remove 443 from the UniFi LoadBalancer so the gateway is the only network path to the UI. Keep 8080, 3478 and 10003 for devices. With the UniFi chart this needs a per-port Service type, so the web UI Service can be `ClusterIP` while device ports stay on the LoadBalancer.
 2. In UniFi, turn off UI.com remote access. It reaches the console without passing the gateway.
+3. Limit who can reach UniFi's web port inside the cluster. Without a rule, any pod can call UniFi's login directly, past the identity check, and lock accounts with wrong passwords. With a network plugin that enforces NetworkPolicy, admit only the gateway's pods and phantasma to the web UI port, and keep the device ports open to your devices. A policy that selects the UniFi pod blocks every port it does not list, and the port in a policy is the container port, not the Service port, so list the device ports too and check adoption and the break-glass port-forward afterwards.
 
 ## Step 8: Verify
 

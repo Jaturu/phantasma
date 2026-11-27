@@ -11,6 +11,8 @@ phantasma is password-based SSO for an app that has no SSO of its own, so its sa
 - Do: turn off UI.com remote access.
   Risk if not: UI.com cloud accounts reach the console without passing your gateway, so offboarding in your identity provider does not cut them off.
 - Do: keep device ports (8080, 3478, 10003) separate from the web UI. They carry no admin login.
+- Do: limit who can reach UniFi's web port inside the cluster, for example with a NetworkPolicy that admits only the gateway and phantasma, and set `UNIFI_CERT_SHA256`.
+  Risk if not: any pod can call UniFi's login directly, past the identity check, and lock accounts with wrong passwords. Without the fingerprint, whoever can answer for `UNIFI_URL` receives the stored passwords.
 
 ## Trust between gateway and phantasma
 
@@ -26,6 +28,8 @@ phantasma is password-based SSO for an app that has no SSO of its own, so its sa
   Risk if not: the gate lets anyone in, or the provider issues sign-in codes to every user. phantasma still checks groups, but the console page itself becomes reachable.
 - Do: use an RSA signing key on the OIDC provider and keep the client secret in your encrypted secrets.
   Risk if not: without a signing key tokens are HMAC-signed and cannot be verified with public keys. A leaked client secret lets someone run the code exchange as phantasma, though they would still need a valid sign-in.
+- Do: make sure people cannot change their own email address in the identity provider, and that it marks addresses as verified. phantasma picks the UniFi account from the email claim.
+  Risk if not: someone who can set their email to a colleague's address signs in as that colleague. `OIDC_REQUIRE_VERIFIED_EMAIL` refuses unverified addresses, so only turn it off knowingly. With `PROVISION=true` each account is also bound to the first OIDC subject that uses it. Without it there is no writable store for that binding, so the email is the only tie.
 - Do: give the directory credential (`DIRECTORY_TOKEN_FILE` or the Keycloak client) only read access to users and groups, and rotate it.
   Risk if not: a broader token exposes or changes your whole directory if phantasma is compromised.
 - Do: name groups carefully and keep the role map in version control.
@@ -78,6 +82,8 @@ phantasma is password-based SSO for an app that has no SSO of its own, so its sa
 
 - Do: test each new UniFi OS Server version on a disposable instance with the live tests (see Development) before upgrading.
   Risk if not: phantasma relies on UniFi APIs that Ubiquiti does not document. A change can stop provisioning or sign-in. It shows up as errors in the log, not as a security hole, but nobody can sign in until it is fixed.
+- Do: run one replica.
+  Risk if not: two replicas can create the same account at once, and the one that loses removes the stored password. The next sign-in repairs it, but that sign-in fails first.
 - Do: pin the phantasma image to a version or digest, not a moving tag.
   Risk if not: an unreviewed image can arrive on the next pod restart.
 - Do: watch the log for `reconcile failed`, `provisioning failed` and `owner action needed`.

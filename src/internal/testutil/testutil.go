@@ -13,6 +13,7 @@ import (
 	"crypto/x509/pkix"
 	"encoding/pem"
 	"fmt"
+	"io/fs"
 	"math/big"
 	"os"
 	"path/filepath"
@@ -86,7 +87,7 @@ func (s *MemStore) Password(_ context.Context, u string) (string, error) {
 	if pw, ok := s.M[u]; ok {
 		return pw, nil
 	}
-	return "", fmt.Errorf("no password for %s", u)
+	return "", fmt.Errorf("no password for %s: %w", u, fs.ErrNotExist)
 }
 
 // SetPassword stores pw for u.

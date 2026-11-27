@@ -6,6 +6,7 @@ package server
 import (
 	"crypto/tls"
 	"crypto/x509"
+	"encoding/pem"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -119,5 +120,23 @@ func TestCheckGateway(t *testing.T) {
 		if checkGateway(c, "gateway.example.test") == nil {
 			t.Fatal("accepted a certificate without the gateway name")
 		}
+	}
+}
+
+func TestLoadPublicPool(t *testing.T) {
+	dir := t.TempDir()
+	ca := testutil.NewCA(t)
+	pool, err := LoadPublicPool(write(t, dir, "ca.crt", ca.PEM))
+	if err != nil {
+		t.Fatal(err)
+	}
+	crt, _ := ca.Issue(t, "hook.example.test", x509.ExtKeyUsageServerAuth)
+	block, _ := pem.Decode(crt)
+	leaf, _ := x509.ParseCertificate(block.Bytes)
+	if _, err := leaf.Verify(x509.VerifyOptions{Roots: pool, DNSName: "hook.example.test"}); err != nil {
+		t.Fatalf("private CA missing from the public pool: %v", err)
+	}
+	if _, err := LoadPublicPool(filepath.Join(dir, "nope")); err == nil {
+		t.Fatal("accepted a missing file")
 	}
 }

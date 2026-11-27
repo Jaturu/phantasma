@@ -5,12 +5,14 @@ package provision
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/jaturu/phantasma/src/internal/directory"
+	"github.com/jaturu/phantasma/src/internal/secrets"
 	"github.com/jaturu/phantasma/src/internal/testutil"
 	"github.com/jaturu/phantasma/src/internal/unifi"
 )
@@ -225,5 +227,98 @@ func TestLoopReconcilesAndStops(t *testing.T) {
 	<-done
 	if f.ByName(bob) != nil {
 		t.Fatal("loop did not reconcile on start")
+	}
+}
+
+// errStore fails every read with an error that is not "missing".
+type errStore struct{ *testutil.MemStore }
+
+func (errStore) Password(context.Context, string) (string, error) {
+	return "", errors.New("store unreachable")
+}
+
+func TestPasswordRepair(t *testing.T) {
+	f := testutil.NewFakeUniFi(t)
+	p, store := newTestProvisioner(t, f, fakeDir{}, false)
+	ctx := context.Background()
+	bob, _ := p.Ensure(ctx, "bob@example.com", "Bob", rule("unifi-admins"))
+	orig := f.ByName(bob).Password
+
+	// An unreachable store is not a lost password: nothing is reset.
+	p.store = errStore{store}
+	if _, err := p.Ensure(ctx, "bob@example.com", "Bob", rule("unifi-admins")); err == nil || f.ByName(bob).Password != orig {
+		t.Fatalf("store error must not reset the password: %v", err)
+	}
+	p.store = store
+
+	// UniFi refuses the new password: nothing is stored, so the next sign-in repairs again.
+	delete(store.M, bob)
+	f.FailSetPassword = true
+	if _, err := p.Ensure(ctx, "bob@example.com", "Bob", rule("unifi-admins")); err == nil || store.M[bob] != "" {
+		t.Fatalf("a failed reset must not leave a stored password: %v", err)
+	}
+	f.FailSetPassword = false
+	if _, err := p.Ensure(ctx, "bob@example.com", "Bob", rule("unifi-admins")); err != nil || store.M[bob] == "" || store.M[bob] != f.ByName(bob).Password {
+		t.Fatalf("repair should leave store and UniFi in step: %v", err)
+	}
+}
+
+func TestBindingsFollowAccounts(t *testing.T) {
+	f := testutil.NewFakeUniFi(t)
+	ctx := context.Background()
+	dir := fakeDir{Groups: map[string][]string{"unifi-superadmins": {}, "unifi-admins": {"alice@example.com"}, "unifi-viewers": {}}}
+	p, store := newTestProvisioner(t, f, dir, false)
+	bob, _ := p.Ensure(ctx, "bob@example.com", "Bob", rule("unifi-admins"))
+	store.M[bob+secrets.SubSuffix] = "bob-sub"
+	if err := p.reconcile(ctx); err != nil || store.M[bob+secrets.SubSuffix] != "" {
+		t.Fatalf("binding should go with the removed account: %v", err)
+	}
+	store.M[bob+secrets.SubSuffix] = "stale"
+	if _, err := p.Ensure(ctx, "bob@example.com", "Bob", rule("unifi-admins")); err != nil || store.M[bob+secrets.SubSuffix] != "" {
+		t.Fatalf("a new account should start unbound: %v", err)
+	}
+}
+
+// A person who signs in after reconcile read the directory is not removed by that run.
+func TestReconcileSparesFreshSignIns(t *testing.T) {
+	f := testutil.NewFakeUniFi(t)
+	ctx := context.Background()
+	dir := fakeDir{Groups: map[string][]string{"unifi-superadmins": {}, "unifi-admins": {"alice@example.com"}, "unifi-viewers": {}}}
+	p, _ := newTestProvisioner(t, f, dir, false)
+	started := time.Now()
+	dave, _ := p.Ensure(ctx, "dave@example.com", "Dave", rule("unifi-admins")) // joined after the read
+	acct := unifi.Account{ID: f.ByName(dave).ID, Username: dave}
+	if ok, err := p.reconcileOne(ctx, acct, nil, nil, started); !ok || err != nil || f.ByName(dave) == nil {
+		t.Fatalf("fresh sign-in was removed: %v", err)
+	}
+	if err := p.reconcile(ctx); err != nil || f.ByName(dave) != nil { // a later run sees the directory again
+		t.Fatalf("a later run should remove someone the directory does not list: %v", err)
+	}
+}
+
+// One run removes at most MaxRemovals accounts, and later runs take the rest.
+func TestReconcileRemovesInBatches(t *testing.T) {
+	f := testutil.NewFakeUniFi(t)
+	ctx := context.Background()
+	dir := fakeDir{Groups: map[string][]string{"unifi-superadmins": {}, "unifi-admins": {"alice@example.com"}, "unifi-viewers": {}}}
+	p, _ := newTestProvisioner(t, f, dir, false)
+	p.cfg.MaxRemovals = 2
+	managed := func() (n int) {
+		for _, name := range []string{"0", "1", "2", "3", "4"} {
+			if f.ByName(UsernameFor("sso-", "gone"+name+"@example.com")) != nil {
+				n++
+			}
+		}
+		return n
+	}
+	for i := range 5 {
+		if _, err := p.Ensure(ctx, fmt.Sprintf("gone%d@example.com", i), "", rule("unifi-admins")); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, left := range []int{3, 1, 0, 0} {
+		if err := p.reconcile(ctx); err != nil || managed() != left {
+			t.Fatalf("expected %d accounts left, got %d: %v", left, managed(), err)
+		}
 	}
 }

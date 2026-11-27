@@ -26,6 +26,20 @@ func LoadPool(file string) (*x509.CertPool, error) {
 	return pool, nil
 }
 
+// LoadPublicPool returns the system roots plus the CAs in file, for public endpoints.
+func LoadPublicPool(file string) (*x509.CertPool, error) {
+	pem, err := os.ReadFile(file)
+	if err != nil {
+		return nil, err
+	}
+	pool, err := x509.SystemCertPool()
+	if err != nil {
+		pool = x509.NewCertPool()
+	}
+	pool.AppendCertsFromPEM(pem)
+	return pool, nil
+}
+
 // CertReloader serves the newest cert and key, so renewals need no restart.
 type CertReloader struct {
 	certFile, keyFile string
@@ -67,8 +81,9 @@ func TLSConfig(roots *x509.CertPool, gatewayName string, getCert func(*tls.Clien
 		ClientAuth:     tls.RequireAndVerifyClientCert,
 		ClientCAs:      roots,
 		GetCertificate: getCert,
-		VerifyPeerCertificate: func(_ [][]byte, chains [][]*x509.Certificate) error {
-			return checkGateway(chains, gatewayName)
+		// VerifyConnection also runs on resumed sessions.
+		VerifyConnection: func(cs tls.ConnectionState) error {
+			return checkGateway(cs.VerifiedChains, gatewayName)
 		},
 	}
 }

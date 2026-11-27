@@ -12,6 +12,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
+	"io/fs"
 	"net"
 	"net/http"
 	"os"
@@ -89,12 +91,12 @@ func (k *KubeSecret) Password(ctx context.Context, user string) (string, error) 
 	var s struct {
 		Data map[string]string `json:"data"`
 	}
-	if err := json.NewDecoder(resp.Body).Decode(&s); err != nil {
+	if err := json.NewDecoder(io.LimitReader(resp.Body, 4<<20)).Decode(&s); err != nil {
 		return "", err
 	}
 	enc, ok := s.Data[user]
 	if !ok {
-		return "", fmt.Errorf("no key %q in Secret %s", user, k.name)
+		return "", fmt.Errorf("no key %q in Secret %s: %w", user, k.name, fs.ErrNotExist)
 	}
 	pw, err := base64.StdEncoding.DecodeString(enc)
 	if err != nil {

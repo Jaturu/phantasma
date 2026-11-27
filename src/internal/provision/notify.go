@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"net/url"
 	"sync"
 	"time"
 )
@@ -59,8 +60,8 @@ type Notifier struct {
 }
 
 // NewNotifier returns a Notifier for url, which may be empty.
-func NewNotifier(url string, client *http.Client) *Notifier {
-	return &Notifier{url: url, client: client, every: 24 * time.Hour, now: time.Now, sent: map[string]time.Time{}}
+func NewNotifier(webhook string, client *http.Client) *Notifier {
+	return &Notifier{url: webhook, client: client, every: 24 * time.Hour, now: time.Now, sent: map[string]time.Time{}}
 }
 
 func (n *Notifier) notify(ctx context.Context, a ownerAction) {
@@ -83,12 +84,16 @@ func (n *Notifier) notify(ctx context.Context, a ownerAction) {
 		"action": a.Action, "username": a.Username, "email": a.Email, "role": a.Role})
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, n.url, bytes.NewReader(body))
 	if err != nil {
-		slog.Error("notification failed", "err", err)
+		slog.Error("notification failed", "err", "NOTIFY_WEBHOOK_URL cannot be used")
 		return
 	}
 	req.Header.Set("Content-Type", "application/json")
 	resp, err := n.client.Do(req)
 	if err != nil {
+		var ue *url.Error
+		if errors.As(err, &ue) {
+			err = ue.Err // the webhook URL is a secret, keep it out of the log
+		}
 		slog.Error("notification failed", "err", err)
 		n.forget(key)
 		return

@@ -11,6 +11,7 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"math/big"
 	"net/http"
 	"net/http/httptest"
@@ -61,7 +62,7 @@ func newFakeOIDC(t *testing.T) *fakeOIDC {
 	f.claims = func(nonce string) map[string]any {
 		now := time.Now().Unix()
 		return map[string]any{"iss": iss, "aud": testClientID, "sub": "u1", "iat": now, "exp": now + 3600,
-			"nonce": nonce, "email": "Alice@Example.test", "groups": []string{"unifi-admins"}}
+			"nonce": nonce, "email": "Alice@Example.test", "email_verified": true, "groups": []string{"unifi-admins"}}
 	}
 	mux.HandleFunc("/application/o/phantasma/.well-known/openid-configuration", func(w http.ResponseWriter, _ *http.Request) {
 		_ = json.NewEncoder(w).Encode(map[string]any{
@@ -151,7 +152,8 @@ func newHarness(t *testing.T, unifiStatus int) *harness {
 		ExternalURL: "https://console.example.test", Upstream: u.URL, Host: "console.example.test",
 		Issuer: f.srv.URL + "/application/o/phantasma/", ClientID: testClientID, ClientSecret: testSecret, Scopes: []string{"openid", "email", "profile"},
 		EmailClaim: "email", NameClaim: "name", GroupsClaim: "groups",
-		Group: "unifi-admins", Accounts: map[string]string{"alice@example.test": "alice"}, SecretsDir: dir,
+		RequireVerifiedEmail: true,
+		Group:                "unifi-admins", Accounts: map[string]string{"alice@example.test": "alice"}, SecretsDir: dir,
 	}
 	s, err := New(oidc.ClientContext(context.Background(), f.srv.Client()), cfg, unifi.NewClient(), secrets.Files{Dir: dir}, nil)
 	if err != nil {
@@ -366,5 +368,96 @@ func TestReadClaims(t *testing.T) {
 	}
 	if c := readClaims(map[string]any{}, cfg); c.Email != "" || len(c.Groups) != 0 {
 		t.Fatalf("empty claims: %+v", c)
+	}
+}
+
+func TestUnverifiedEmailRejected(t *testing.T) {
+	for name, v := range map[string]any{"false": false, "missing": nil, "string false": "false"} {
+		h := newHarness(t, http.StatusOK)
+		h.withClaim("email_verified", v)
+		c, state := h.begin(t)
+		if rec := h.finish(t, c, state); rec.Code != http.StatusForbidden {
+			t.Fatalf("%s: got %d", name, rec.Code)
+		}
+	}
+	h := newHarness(t, http.StatusOK)
+	h.withClaim("email_verified", "true") // some providers send a string
+	c, state := h.begin(t)
+	if rec := h.finish(t, c, state); rec.Code != http.StatusFound {
+		t.Fatalf("string true: got %d", rec.Code)
+	}
+	h = newHarness(t, http.StatusOK)
+	h.s.cfg.RequireVerifiedEmail = false
+	h.withClaim("email_verified", false)
+	c, state = h.begin(t)
+	if rec := h.finish(t, c, state); rec.Code != http.StatusFound {
+		t.Fatalf("opt-out: got %d", rec.Code)
+	}
+}
+
+// With a role map and no REQUIRED_GROUP, a hand-made account still needs a mapped group.
+func TestHandMadeAccountNeedsMappedGroup(t *testing.T) {
+	h := newHarness(t, http.StatusOK)
+	f := testutil.NewFakeUniFi(t)
+	store := testutil.NewMemStore(map[string]string{"provisioner": "prov-pw"})
+	h.s.prov = provisioner(f, store, provision.Rule{Group: "unifi-admins", Role: "Network Admin"})
+	h.s.cfg.Group = ""
+	c, state := h.begin(t)
+	if rec := h.finish(t, c, state); rec.Code != http.StatusFound {
+		t.Fatalf("member with a hand-made account: got %d", rec.Code)
+	}
+	h.withClaim("groups", []string{})
+	c, state = h.begin(t)
+	if rec := h.finish(t, c, state); rec.Code != http.StatusForbidden {
+		t.Fatalf("no group: got %d", rec.Code)
+	}
+}
+
+// With a writable store, an account belongs to the first OIDC subject that uses it.
+func TestAccountBoundToSubject(t *testing.T) {
+	h := newHarness(t, http.StatusOK)
+	f := testutil.NewFakeUniFi(t)
+	store := testutil.NewMemStore(map[string]string{"provisioner": "prov-pw"})
+	h.s.prov = provisioner(f, store, provision.Rule{Group: "unifi-admins", Role: "Network Admin"})
+	h.s.passwords, h.s.bindings = store, store
+	h.s.cfg.Accounts = map[string]string{}
+	h.s.cfg.Upstream = f.Srv.URL
+	user := provision.UsernameFor("sso-", "alice@example.test")
+	signIn := func() int {
+		c, state := h.begin(t)
+		return h.finish(t, c, state).Code
+	}
+	if signIn() != http.StatusFound || store.M[user+secrets.SubSuffix] != "u1" {
+		t.Fatalf("first sign-in should bind the account: %v", store.M)
+	}
+	if signIn() != http.StatusFound {
+		t.Fatal("same subject refused")
+	}
+	h.withClaim("sub", "someone-else")
+	if signIn() != http.StatusForbidden {
+		t.Fatal("another subject with the same email got the account")
+	}
+	h.s.bindings = failingStore{store}
+	if signIn() != http.StatusInternalServerError {
+		t.Fatal("an unreadable binding must not let the sign-in through")
+	}
+}
+
+type failingStore struct{ *testutil.MemStore }
+
+func (failingStore) Password(context.Context, string) (string, error) {
+	return "", errors.New("store unreachable")
+}
+
+func TestFlowCookieIsHostBound(t *testing.T) {
+	h := newHarness(t, http.StatusOK)
+	rec := httptest.NewRecorder()
+	h.s.Handler().ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/sso/", nil))
+	c := rec.Result().Cookies()[0]
+	if !strings.HasPrefix(c.Name, "__Host-") || c.Path != "/" || !c.Secure || !c.HttpOnly || c.Domain != "" {
+		t.Fatalf("flow cookie: %+v", c)
+	}
+	if rec.Header().Get("Cache-Control") != "no-store" {
+		t.Fatal("sign-in responses must not be cached")
 	}
 }

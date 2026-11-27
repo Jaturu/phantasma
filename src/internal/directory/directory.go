@@ -9,6 +9,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"os"
 	"strings"
@@ -46,6 +47,12 @@ func New(cfg Config, client *http.Client) Directory {
 	return nil
 }
 
+// maxReply caps a directory reply, and maxPages a paged listing.
+const (
+	maxReply = 16 << 20
+	maxPages = 1000
+)
+
 func readToken(file string) (string, error) {
 	if file == "" {
 		return "", nil
@@ -71,7 +78,7 @@ func getJSON(ctx context.Context, client *http.Client, rawURL, token string, out
 	if resp.StatusCode != http.StatusOK {
 		return resp.StatusCode, fmt.Errorf("GET %s: status %d", strings.SplitN(rawURL, "?", 2)[0], resp.StatusCode)
 	}
-	return resp.StatusCode, json.NewDecoder(resp.Body).Decode(out)
+	return resp.StatusCode, json.NewDecoder(io.LimitReader(resp.Body, maxReply)).Decode(out)
 }
 
 func addEmail(out map[string]bool, email string) {

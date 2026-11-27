@@ -7,10 +7,12 @@ package unifi
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"crypto/tls"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/url"
 	"regexp"
@@ -32,10 +34,36 @@ func NewClient() *http.Client {
 	}
 }
 
+// NewPinnedClient accepts only the certificate whose SHA-256 fingerprint is pin.
+func NewPinnedClient(pin []byte) *http.Client {
+	c := NewClient()
+	c.Transport = &http.Transport{TLSClientConfig: &tls.Config{
+		InsecureSkipVerify: true, //nolint:gosec // replaced by the pin check below
+		VerifyConnection: func(cs tls.ConnectionState) error {
+			if len(cs.PeerCertificates) == 0 {
+				return errors.New("UniFi sent no certificate")
+			}
+			if sum := sha256.Sum256(cs.PeerCertificates[0].Raw); !bytes.Equal(sum[:], pin) {
+				return errors.New("UniFi certificate does not match UNIFI_CERT_SHA256")
+			}
+			return nil
+		},
+	}}
+	return c
+}
+
 // errSession means the session expired and a fresh login may help.
 var errSession = errors.New("unifi session rejected")
 
 const superAdminKey = "super_administrator"
+
+// maxReply caps a UniFi reply, so a bad peer cannot exhaust memory.
+const maxReply = 16 << 20
+
+// pageSize and maxPages bound list calls. pageSize is a variable for tests.
+var pageSize = 1000
+
+const maxPages = 100
 
 // Role is a UniFi admin role.
 type Role struct {
@@ -177,7 +205,7 @@ func (u *Admins) once(ctx context.Context, method, path string, body []byte, out
 		CodeS string          `json:"codeS"`
 		Data  json.RawMessage `json:"data"`
 	}
-	if err := json.NewDecoder(resp.Body).Decode(&env); err != nil {
+	if err := json.NewDecoder(io.LimitReader(resp.Body, maxReply)).Decode(&env); err != nil {
 		return fmt.Errorf("%s %s: status %d, unreadable body", method, path, resp.StatusCode)
 	}
 	if resp.StatusCode != http.StatusOK || env.CodeS != "SUCCESS" {
@@ -197,8 +225,31 @@ func (u *Admins) Roles(ctx context.Context) ([]Role, error) {
 
 // List lists the console's admin accounts.
 func (u *Admins) List(ctx context.Context) ([]Account, error) {
-	var out []Account
-	return out, u.call(ctx, http.MethodGet, "/v2/users/admin/uos?page_num=1&page_size=1000", nil, &out)
+	return u.pages(ctx, "/v2/users/admin/uos")
+}
+
+// pages reads a paged list to its end. An incomplete list is an error, never a short result.
+func (u *Admins) pages(ctx context.Context, path string) ([]Account, error) {
+	var all []Account
+	seen := map[string]bool{}
+	for page := 1; page <= maxPages; page++ {
+		var out []Account
+		if err := u.call(ctx, http.MethodGet, fmt.Sprintf("%s?page_num=%d&page_size=%d", path, page, pageSize), nil, &out); err != nil {
+			return nil, err
+		}
+		fresh := 0
+		for _, a := range out {
+			if !seen[a.ID] {
+				seen[a.ID] = true
+				all = append(all, a)
+				fresh++
+			}
+		}
+		if len(out) < pageSize || fresh == 0 { // last page, or paging is ignored
+			return all, nil
+		}
+	}
+	return nil, fmt.Errorf("GET %s: more than %d pages", path, maxPages)
 }
 
 // Create adds a local-only admin and returns its ID.
@@ -247,9 +298,8 @@ func (u *Admins) CreateGroup(ctx context.Context, name string) (string, error) {
 
 // GroupMembers returns the IDs of a group's members.
 func (u *Admins) GroupMembers(ctx context.Context, groupID string) (map[string]bool, error) {
-	var out []Account
-	path := "/v2/user_group/" + url.PathEscape(groupID) + "/users?page_num=1&page_size=9999"
-	if err := u.call(ctx, http.MethodGet, path, nil, &out); err != nil {
+	out, err := u.pages(ctx, "/v2/user_group/"+url.PathEscape(groupID)+"/users")
+	if err != nil {
 		return nil, err
 	}
 	ids := map[string]bool{}

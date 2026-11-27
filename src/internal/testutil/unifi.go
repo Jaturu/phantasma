@@ -8,6 +8,8 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -17,14 +19,16 @@ import (
 // Its owner is "owner" with password "owner-pw", its provisioning Super Admin is
 // "provisioner" with "prov-pw", and "jdoe" is a hand-made Network Admin.
 type FakeUniFi struct {
-	Srv        *httptest.Server
-	mu         sync.Mutex
-	Users      map[string]*FakeAccount // by id
-	groups     map[string]*fakeGroup   // by id
-	Logins     int
-	ExpireOnce bool // next users-API call answers 401
-	FailCreate bool
-	nextID     int
+	Srv             *httptest.Server
+	mu              sync.Mutex
+	Users           map[string]*FakeAccount // by id
+	groups          map[string]*fakeGroup   // by id
+	Logins          int
+	ExpireOnce      bool // next users-API call answers 401
+	FailCreate      bool
+	FailSetPassword bool
+	IgnorePaging    bool // answer every page with the whole list
+	nextID          int
 }
 
 // FakeAccount is one admin of a FakeUniFi. Role holds a role ID: super, net or view.
@@ -108,10 +112,11 @@ func (f *FakeUniFi) serve(w http.ResponseWriter, r *http.Request) {
 		f.reply(w, "SUCCESS", fakeRoles)
 	case r.Method == http.MethodGet && path == "/v2/users/admin/uos":
 		var out []map[string]any
-		for _, u := range f.Users {
+		for _, id := range sortedKeys(f.Users) {
+			u := f.Users[id]
 			out = append(out, map[string]any{"unique_id": u.ID, "username": u.Username, "roles": []map[string]string{roleObj(u.Role)}})
 		}
-		f.reply(w, "SUCCESS", out)
+		f.reply(w, "SUCCESS", page(r, out, f.IgnorePaging))
 	case r.Method == http.MethodPost && path == "/v2/user":
 		var in struct {
 			U     string `json:"username"`
@@ -151,6 +156,10 @@ func (f *FakeUniFi) serve(w http.ResponseWriter, r *http.Request) {
 		f.Users[userID].Active = false
 		f.reply(w, "SUCCESS", nil)
 	case r.Method == http.MethodPut && strings.HasPrefix(path, "/v2/user/"):
+		if f.FailSetPassword {
+			f.reply(w, "CODE_SERVER_ERROR", nil)
+			return
+		}
 		var in struct{ Password string }
 		_ = json.NewDecoder(r.Body).Decode(&in)
 		f.Users[userID].Password = in.Password
@@ -186,10 +195,10 @@ func (f *FakeUniFi) serve(w http.ResponseWriter, r *http.Request) {
 		switch {
 		case r.Method == http.MethodGet && parts[1] == "users":
 			var out []map[string]string
-			for id := range g.members {
+			for _, id := range sortedKeys(g.members) {
 				out = append(out, map[string]string{"unique_id": id})
 			}
-			f.reply(w, "SUCCESS", out)
+			f.reply(w, "SUCCESS", page(r, out, f.IgnorePaging))
 		case len(parts) == 3 && parts[2] == "delete":
 			for _, id := range ids {
 				delete(g.members, id)
@@ -229,4 +238,24 @@ func (f *FakeUniFi) InGroup(group, user string) bool {
 		}
 	}
 	return false
+}
+
+func sortedKeys[V any](m map[string]V) []string {
+	keys := make([]string, 0, len(m))
+	for k := range m {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	return keys
+}
+
+// page cuts a list by the page_num and page_size query parameters.
+func page[T any](r *http.Request, all []T, ignore bool) []T {
+	num, _ := strconv.Atoi(r.URL.Query().Get("page_num"))
+	size, _ := strconv.Atoi(r.URL.Query().Get("page_size"))
+	if ignore || num < 1 || size < 1 {
+		return all
+	}
+	start := min((num-1)*size, len(all))
+	return all[start:min(start+size, len(all))]
 }

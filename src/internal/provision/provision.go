@@ -13,6 +13,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"io/fs"
 	"log/slog"
 	"slices"
 	"strings"
@@ -33,11 +34,15 @@ type Provisioner struct {
 	store  secrets.Store
 	dir    directory.Directory
 	mu     sync.Mutex
+	// ensured holds when each account last passed a sign-in, guarded by mu. Reconcile
+	// leaves alone accounts seen after it read the directory.
+	ensured map[string]time.Time
 }
 
 // New returns a Provisioner. owner, notify and dir may be nil.
 func New(cfg Config, store secrets.Store, admins, owner *unifi.Admins, notify *Notifier, dir directory.Directory) *Provisioner {
-	return &Provisioner{cfg: cfg, store: store, admins: admins, owner: owner, notify: notify, dir: dir}
+	return &Provisioner{cfg: cfg, store: store, admins: admins, owner: owner, notify: notify, dir: dir,
+		ensured: map[string]time.Time{}}
 }
 
 // HasDirectory reports whether departed people can be found and removed.
@@ -135,6 +140,10 @@ func (p *Provisioner) Ensure(ctx context.Context, email, displayName string, rul
 		if err := p.store.SetPassword(ctx, user, pw); err != nil {
 			return "", err
 		}
+		// A new account starts unbound, whoever held the name before.
+		if err := p.store.RemovePassword(ctx, user+secrets.SubSuffix); err != nil {
+			return "", err
+		}
 		if displayName == "" {
 			displayName = email
 		}
@@ -149,17 +158,22 @@ func (p *Provisioner) Ensure(ctx context.Context, email, displayName string, rul
 			return "", err
 		}
 	} else {
-		if _, err := p.store.Password(ctx, user); err != nil {
-			// Account exists but its password was lost: reset it.
+		_, err := p.store.Password(ctx, user)
+		if err != nil && !errors.Is(err, fs.ErrNotExist) {
+			return "", err // store trouble is not a lost password
+		}
+		if err != nil {
+			// Account exists but its password was lost: reset it. UniFi first, so a
+			// failure leaves the entry missing and the next sign-in repairs again.
 			client, err := p.clientFor(ctx, acct.Super(), ownerAction{Action: "reset_password", Username: user, Email: email})
 			if err != nil {
 				return "", err
 			}
 			pw := newPassword()
-			if err := p.store.SetPassword(ctx, user, pw); err != nil {
+			if err := client.SetPassword(ctx, acct.ID, pw); err != nil {
 				return "", err
 			}
-			if err := client.SetPassword(ctx, acct.ID, pw); err != nil {
+			if err := p.store.SetPassword(ctx, user, pw); err != nil {
 				return "", err
 			}
 			slog.Info("reset password for managed account", "user", user)
@@ -171,6 +185,7 @@ func (p *Provisioner) Ensure(ctx context.Context, email, displayName string, rul
 	if err := p.syncGroups(ctx, *acct, rule); err != nil {
 		return "", err
 	}
+	p.ensured[user] = time.Now()
 	return user, nil
 }
 
@@ -291,12 +306,11 @@ func (p *Provisioner) desired(ctx context.Context) (map[string]*Rule, error) {
 
 // reconcile removes managed accounts of people who left and fixes roles and groups.
 func (p *Provisioner) reconcile(ctx context.Context) error {
+	started := time.Now()
 	want, err := p.desired(ctx)
 	if err != nil {
 		return err
 	}
-	p.mu.Lock()
-	defer p.mu.Unlock()
 	roles, err := p.admins.Roles(ctx)
 	if err != nil {
 		return err
@@ -305,40 +319,67 @@ func (p *Provisioner) reconcile(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	var failed int
+	var failed, removals, held int
 	for _, a := range admins {
 		if !strings.HasPrefix(a.Username, p.cfg.Prefix) || a.Username == p.cfg.AdminUser || a.Username == p.cfg.OwnerUser {
 			continue
 		}
-		rule, ok := want[a.Username]
-		if !ok {
-			if err := p.removeAccount(ctx, a); err != nil {
-				slog.Error("removing UniFi account failed", "user", a.Username, "err", err)
-				failed++
+		if want[a.Username] == nil {
+			if p.cfg.MaxRemovals > 0 && removals >= p.cfg.MaxRemovals {
+				held++
+				continue
 			}
-			continue
+			removals++
 		}
-		role, found := unifi.FindRole(roles, rule.Role)
-		if !found {
-			return fmt.Errorf("UniFi role %q not found", rule.Role)
+		ok, err := p.reconcileOne(ctx, a, want[a.Username], roles, started)
+		if err != nil {
+			return err
 		}
-		if err := p.syncRole(ctx, a, role, ""); err != nil {
-			slog.Error("changing UniFi role failed", "user", a.Username, "err", err)
-			failed++
-			continue
-		}
-		if !(a.Super() && !role.Super() && p.notifying()) { // demotion pending: keep what UniFi has
-			a.Roles = []unifi.Role{role}
-		}
-		if err := p.syncGroups(ctx, a, rule); err != nil {
-			slog.Error("syncing UniFi groups failed", "user", a.Username, "err", err)
+		if !ok {
 			failed++
 		}
+	}
+	if held > 0 {
+		slog.Warn("removal limit reached, the rest wait for the next run", "limit", p.cfg.MaxRemovals, "waiting", held)
 	}
 	if failed > 0 {
 		return fmt.Errorf("%d account changes failed", failed)
 	}
 	return nil
+}
+
+// reconcileOne brings one managed account in step and reports whether that worked. It holds
+// the lock for this account only, so sign-ins are not kept waiting behind a whole run.
+func (p *Provisioner) reconcileOne(ctx context.Context, a unifi.Account, rule *Rule, roles []unifi.Role, started time.Time) (bool, error) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.ensured[a.Username].After(started) {
+		return true, nil // signed in after the directory was read: the next run decides
+	}
+	if rule == nil {
+		if err := p.removeAccount(ctx, a); err != nil {
+			slog.Error("removing UniFi account failed", "user", a.Username, "err", err)
+			return false, nil
+		}
+		delete(p.ensured, a.Username)
+		return true, nil
+	}
+	role, found := unifi.FindRole(roles, rule.Role)
+	if !found {
+		return false, fmt.Errorf("UniFi role %q not found", rule.Role)
+	}
+	if err := p.syncRole(ctx, a, role, ""); err != nil {
+		slog.Error("changing UniFi role failed", "user", a.Username, "err", err)
+		return false, nil
+	}
+	if !(a.Super() != role.Super() && p.notifying()) { // owner change pending: keep what UniFi has
+		a.Roles = []unifi.Role{role}
+	}
+	if err := p.syncGroups(ctx, a, rule); err != nil {
+		slog.Error("syncing UniFi groups failed", "user", a.Username, "err", err)
+		return false, nil
+	}
+	return true, nil
 }
 
 func (p *Provisioner) removeAccount(ctx context.Context, a unifi.Account) error {
@@ -352,8 +393,10 @@ func (p *Provisioner) removeAccount(ctx context.Context, a unifi.Account) error 
 	if err := client.Remove(ctx, a.ID); err != nil {
 		return err
 	}
-	if err := p.store.RemovePassword(ctx, a.Username); err != nil {
-		slog.Warn("removing stored password failed", "user", a.Username, "err", err)
+	for _, key := range []string{a.Username, a.Username + secrets.SubSuffix} {
+		if err := p.store.RemovePassword(ctx, key); err != nil {
+			slog.Warn("removing stored entry failed", "user", a.Username, "err", err)
+		}
 	}
 	slog.Info("removed UniFi account", "user", a.Username)
 	return nil

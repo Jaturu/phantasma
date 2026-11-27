@@ -5,11 +5,13 @@
 package config
 
 import (
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"net/url"
 	"os"
+	"strconv"
 	"strings"
 	"time"
 
@@ -21,30 +23,34 @@ import (
 
 // Config holds every setting. Each field names the variable it comes from.
 type Config struct {
-	ExternalURL     string              // EXTERNAL_URL: public console URL, no trailing slash
-	Upstream        string              // UNIFI_URL: in-cluster UniFi web UI
-	Host            string              // UNIFI_HOST: Host header sent to UniFi
-	Issuer          string              // OIDC_ISSUER
-	ClientID        string              // OIDC_CLIENT_ID
-	ClientSecret    string              // OIDC_CLIENT_SECRET_FILE
-	Scopes          []string            // OIDC_SCOPES
-	EmailClaim      string              // OIDC_EMAIL_CLAIM
-	NameClaim       string              // OIDC_NAME_CLAIM
-	GroupsClaim     string              // OIDC_GROUPS_CLAIM
-	Group           string              // REQUIRED_GROUP
-	GatewayName     string              // GATEWAY_CERT_NAME
-	Accounts        map[string]string   // ACCOUNTS_FILE: email -> UniFi username
-	Source          string              // PASSWORD_SOURCE: files (default), kubernetes or vault
-	SecretsDir      string              // PASSWORDS_DIR: one file per UniFi username
-	PasswordsSecret string              // PASSWORDS_SECRET, for PASSWORD_SOURCE=kubernetes
-	Vault           secrets.VaultConfig // VAULT_*: used when PASSWORD_SOURCE=vault
-	Provision       provision.Config    // PROVISION and friends
-	Directory       directory.Config    // DIRECTORY and DIRECTORY_*
-	CAFile          string              // ROOT_CA_FILE
-	CertFile        string              // TLS_CERT_FILE
-	KeyFile         string              // TLS_KEY_FILE
-	ListenAddr      string              // LISTEN_ADDR, default :8443
-	HealthAddr      string              // HEALTH_ADDR, default :8081
+	ExternalURL  string   // EXTERNAL_URL: public console URL, no trailing slash
+	Upstream     string   // UNIFI_URL: in-cluster UniFi web UI
+	Host         string   // UNIFI_HOST: Host header sent to UniFi
+	Issuer       string   // OIDC_ISSUER
+	ClientID     string   // OIDC_CLIENT_ID
+	ClientSecret string   // OIDC_CLIENT_SECRET_FILE
+	Scopes       []string // OIDC_SCOPES
+	EmailClaim   string   // OIDC_EMAIL_CLAIM
+	NameClaim    string   // OIDC_NAME_CLAIM
+	GroupsClaim  string   // OIDC_GROUPS_CLAIM
+	Group        string   // REQUIRED_GROUP
+	// OIDC_REQUIRE_VERIFIED_EMAIL: default true, the token must carry email_verified=true
+	RequireVerifiedEmail bool
+	UniFiCertSHA256      []byte              // UNIFI_CERT_SHA256: optional pin of UniFi's certificate
+	GatewayName          string              // GATEWAY_CERT_NAME
+	Accounts             map[string]string   // ACCOUNTS_FILE: email -> UniFi username
+	Source               string              // PASSWORD_SOURCE: files (default), kubernetes or vault
+	SecretsDir           string              // PASSWORDS_DIR: one file per UniFi username
+	PasswordsSecret      string              // PASSWORDS_SECRET, for PASSWORD_SOURCE=kubernetes
+	Vault                secrets.VaultConfig // VAULT_*: used when PASSWORD_SOURCE=vault
+	Provision            provision.Config    // PROVISION and friends
+	Directory            directory.Config    // DIRECTORY and DIRECTORY_*
+	CAFile               string              // ROOT_CA_FILE
+	ClientCAFile         string              // CLIENT_CA_FILE: CA for gateway client certificates, default ROOT_CA_FILE
+	CertFile             string              // TLS_CERT_FILE
+	KeyFile              string              // TLS_KEY_FILE
+	ListenAddr           string              // LISTEN_ADDR, default :8443
+	HealthAddr           string              // HEALTH_ADDR, default :8081
 }
 
 // Load reads the settings through getenv and checks them.
@@ -64,23 +70,36 @@ func Load(getenv func(string) string) (*Config, error) {
 		return def
 	}
 	c := &Config{
-		ExternalURL: strings.TrimSuffix(req("EXTERNAL_URL"), "/"),
-		Upstream:    strings.TrimSuffix(req("UNIFI_URL"), "/"),
-		Host:        req("UNIFI_HOST"),
-		Issuer:      req("OIDC_ISSUER"),
-		ClientID:    req("OIDC_CLIENT_ID"),
-		Scopes:      strings.Fields(opt("OIDC_SCOPES", "openid email profile")),
-		EmailClaim:  opt("OIDC_EMAIL_CLAIM", "email"),
-		NameClaim:   opt("OIDC_NAME_CLAIM", "name"),
-		GroupsClaim: opt("OIDC_GROUPS_CLAIM", "groups"),
-		Group:       opt("REQUIRED_GROUP", ""),
-		GatewayName: req("GATEWAY_CERT_NAME"),
-		Source:      strings.ToLower(opt("PASSWORD_SOURCE", "files")),
-		CAFile:      req("ROOT_CA_FILE"),
-		CertFile:    req("TLS_CERT_FILE"),
-		KeyFile:     req("TLS_KEY_FILE"),
-		ListenAddr:  opt("LISTEN_ADDR", ":8443"),
-		HealthAddr:  opt("HEALTH_ADDR", ":8081"),
+		ExternalURL:  strings.TrimSuffix(req("EXTERNAL_URL"), "/"),
+		Upstream:     strings.TrimSuffix(req("UNIFI_URL"), "/"),
+		Host:         req("UNIFI_HOST"),
+		Issuer:       req("OIDC_ISSUER"),
+		ClientID:     req("OIDC_CLIENT_ID"),
+		Scopes:       strings.Fields(opt("OIDC_SCOPES", "openid email profile")),
+		EmailClaim:   opt("OIDC_EMAIL_CLAIM", "email"),
+		NameClaim:    opt("OIDC_NAME_CLAIM", "name"),
+		GroupsClaim:  opt("OIDC_GROUPS_CLAIM", "groups"),
+		Group:        opt("REQUIRED_GROUP", ""),
+		GatewayName:  req("GATEWAY_CERT_NAME"),
+		Source:       strings.ToLower(opt("PASSWORD_SOURCE", "files")),
+		CAFile:       req("ROOT_CA_FILE"),
+		ClientCAFile: opt("CLIENT_CA_FILE", strings.TrimSpace(getenv("ROOT_CA_FILE"))),
+		CertFile:     req("TLS_CERT_FILE"),
+		KeyFile:      req("TLS_KEY_FILE"),
+		ListenAddr:   opt("LISTEN_ADDR", ":8443"),
+		HealthAddr:   opt("HEALTH_ADDR", ":8081"),
+	}
+	insecure, err := flag(opt, "ALLOW_INSECURE_HTTP", false)
+	if err != nil {
+		return nil, err
+	}
+	if c.RequireVerifiedEmail, err = flag(opt, "OIDC_REQUIRE_VERIFIED_EMAIL", true); err != nil {
+		return nil, err
+	}
+	if pin := strings.ReplaceAll(opt("UNIFI_CERT_SHA256", ""), ":", ""); pin != "" {
+		if c.UniFiCertSHA256, err = hex.DecodeString(pin); err != nil || len(c.UniFiCertSHA256) != 32 {
+			return nil, errors.New("UNIFI_CERT_SHA256 must be 64 hex characters")
+		}
 	}
 	secretFile := req("OIDC_CLIENT_SECRET_FILE")
 	accountsFile := opt("ACCOUNTS_FILE", "")
@@ -101,7 +120,7 @@ func Load(getenv func(string) string) (*Config, error) {
 	default:
 		return nil, fmt.Errorf("PASSWORD_SOURCE must be files, kubernetes or vault, got %q", c.Source)
 	}
-	if err := loadProvision(c, getenv, req, opt); err != nil {
+	if err := loadProvision(c, getenv, req, opt, insecure); err != nil {
 		return nil, err
 	}
 	if accountsFile == "" && !c.Provision.Enabled {
@@ -115,6 +134,9 @@ func Load(getenv func(string) string) (*Config, error) {
 	}
 	if !strings.HasPrefix(c.ExternalURL, "https://") {
 		return nil, errors.New("EXTERNAL_URL must start with https://")
+	}
+	if !insecure && !strings.HasPrefix(c.Issuer, "https://") {
+		return nil, errors.New("OIDC_ISSUER must start with https://, or set ALLOW_INSECURE_HTTP=true for testing")
 	}
 	if c.Source == "vault" && !strings.HasPrefix(c.Vault.Addr, "https://") {
 		return nil, errors.New("VAULT_ADDR must start with https://")
@@ -139,7 +161,14 @@ func Load(getenv func(string) string) (*Config, error) {
 			return nil, err
 		}
 	}
-	for _, f := range []string{c.CAFile, c.CertFile, c.KeyFile} {
+	if p := c.Provision; p.Enabled {
+		for email, user := range c.Accounts {
+			if user == p.AdminUser || strings.HasPrefix(user, p.Prefix) {
+				return nil, fmt.Errorf("account for %q must not be the provisioner or start with PROVISION_PREFIX", email)
+			}
+		}
+	}
+	for _, f := range []string{c.CAFile, c.ClientCAFile, c.CertFile, c.KeyFile} {
 		if _, err := os.Stat(f); err != nil {
 			return nil, err
 		}
@@ -147,7 +176,20 @@ func Load(getenv func(string) string) (*Config, error) {
 	return c, nil
 }
 
-func loadProvision(c *Config, getenv func(string) string, req func(string) string, opt func(string, string) string) error {
+// flag reads a true/false setting.
+func flag(opt func(string, string) string, key string, def bool) (bool, error) {
+	switch strings.ToLower(opt(key, "")) {
+	case "":
+		return def, nil
+	case "true", "1", "yes":
+		return true, nil
+	case "false", "0", "no":
+		return false, nil
+	}
+	return false, fmt.Errorf("%s must be true or false", key)
+}
+
+func loadProvision(c *Config, getenv func(string) string, req func(string) string, opt func(string, string) string, insecure bool) error {
 	switch strings.ToLower(opt("PROVISION", "false")) {
 	case "false", "0", "no":
 		return nil
@@ -164,6 +206,10 @@ func loadProvision(c *Config, getenv func(string) string, req func(string) strin
 	if err != nil || interval < time.Minute {
 		return errors.New("RECONCILE_INTERVAL must be a duration of at least 1m")
 	}
+	maxRemovals, err := strconv.Atoi(opt("RECONCILE_MAX_REMOVALS", "100"))
+	if err != nil || maxRemovals < 1 {
+		return errors.New("RECONCILE_MAX_REMOVALS must be a whole number of at least 1")
+	}
 	var rules []provision.Rule
 	if f := opt("ROLE_MAP_FILE", ""); f != "" {
 		raw, err := os.ReadFile(f)
@@ -176,7 +222,7 @@ func loadProvision(c *Config, getenv func(string) string, req func(string) strin
 	} else {
 		rules = []provision.Rule{{Group: req("REQUIRED_GROUP"), Role: opt("PROVISION_ROLE", "Network Admin")}}
 	}
-	dir, err := loadDirectory(req, opt)
+	dir, err := loadDirectory(req, opt, insecure)
 	if err != nil {
 		return err
 	}
@@ -201,8 +247,8 @@ func loadProvision(c *Config, getenv func(string) string, req func(string) strin
 				return fmt.Errorf("rule for %q needs a fallbackRole with SUPER_ADMIN_MODE=notify", r.Group)
 			}
 		}
-		if u, err := url.Parse(webhook); webhook != "" && (err != nil || (u.Scheme != "https" && u.Scheme != "http") || u.Host == "") {
-			return errors.New("NOTIFY_WEBHOOK_URL must be an http or https URL")
+		if webhook != "" && !validURL(webhook, insecure) {
+			return errors.New("NOTIFY_WEBHOOK_URL must be an https URL")
 		}
 	case "deny":
 	default:
@@ -219,11 +265,12 @@ func loadProvision(c *Config, getenv func(string) string, req func(string) strin
 		Prefix:       opt("PROVISION_PREFIX", "sso-"),
 		AdminUser:    req("PROVISIONER_USERNAME"),
 		Interval:     interval,
+		MaxRemovals:  maxRemovals,
 		ProvisionKey: opt("PROVISIONER_PASSWORD_KEY", strings.TrimSpace(getenv("PROVISIONER_USERNAME"))),
 	}
 	p := c.Provision
-	if !unifi.ValidUsername.MatchString(p.Prefix + "x") {
-		return errors.New("PROVISION_PREFIX may only contain letters, digits, '.', '_' and '-'")
+	if !unifi.ValidUsername.MatchString(p.Prefix+"x") || len(p.Prefix) < 3 {
+		return errors.New("PROVISION_PREFIX needs at least 3 characters from letters, digits, '.', '_' and '-'")
 	}
 	if strings.HasPrefix(p.AdminUser, p.Prefix) || (owner != "" && strings.HasPrefix(owner, p.Prefix)) {
 		return errors.New("PROVISIONER_USERNAME and OWNER_USERNAME must not start with PROVISION_PREFIX")
@@ -231,7 +278,13 @@ func loadProvision(c *Config, getenv func(string) string, req func(string) strin
 	return nil
 }
 
-func loadDirectory(req func(string) string, opt func(string, string) string) (directory.Config, error) {
+// validURL accepts https URLs, and http ones only with ALLOW_INSECURE_HTTP.
+func validURL(raw string, insecure bool) bool {
+	u, err := url.Parse(raw)
+	return err == nil && u.Host != "" && (u.Scheme == "https" || (insecure && u.Scheme == "http"))
+}
+
+func loadDirectory(req func(string) string, opt func(string, string) string, insecure bool) (directory.Config, error) {
 	d := directory.Config{Kind: strings.ToLower(req("DIRECTORY"))}
 	switch d.Kind {
 	case "authentik":
@@ -248,10 +301,8 @@ func loadDirectory(req func(string) string, opt func(string, string) string) (di
 		return d, errors.New("DIRECTORY must be authentik, keycloak, http, file or none")
 	}
 	d.URL = strings.TrimSuffix(d.URL, "/")
-	if d.URL != "" {
-		if u, err := url.Parse(d.URL); err != nil || (u.Scheme != "https" && u.Scheme != "http") || u.Host == "" {
-			return d, errors.New("DIRECTORY_URL must be an http or https URL")
-		}
+	if d.URL != "" && !validURL(d.URL, insecure) {
+		return d, errors.New("DIRECTORY_URL must be an https URL")
 	}
 	return d, nil
 }
@@ -263,10 +314,14 @@ func parseAccounts(raw []byte) (map[string]string, error) {
 	}
 	out := make(map[string]string, len(in))
 	for email, user := range in {
-		if !unifi.ValidUsername.MatchString(user) {
+		if !unifi.ValidUsername.MatchString(user) || user == "." || user == ".." || strings.HasSuffix(user, secrets.SubSuffix) {
 			return nil, fmt.Errorf("account for %q has an invalid UniFi username", email)
 		}
-		out[strings.ToLower(strings.TrimSpace(email))] = user
+		key := strings.ToLower(strings.TrimSpace(email))
+		if !strings.Contains(key, "@") {
+			return nil, fmt.Errorf("ACCOUNTS_FILE key %q is not an email address", email)
+		}
+		out[key] = user
 	}
 	return out, nil
 }

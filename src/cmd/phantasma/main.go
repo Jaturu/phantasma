@@ -7,9 +7,12 @@ package main
 import (
 	"context"
 	"crypto/tls"
+	"errors"
 	"log/slog"
 	"net/http"
 	"os"
+	"os/signal"
+	"syscall"
 	"time"
 
 	"github.com/coreos/go-oidc/v3/oidc"
@@ -53,14 +56,31 @@ func run() error {
 		passwords = secrets.Files{Dir: cfg.SecretsDir}
 	}
 	slog.Info("password source", "source", cfg.Source, "provisioning", cfg.Provision.Enabled)
-	prov := newProvisioner(cfg, passwords, idpHTTP)
-	s, err := server.New(oidc.ClientContext(context.Background(), idpHTTP), cfg, unifi.NewClient(), passwords, prov)
+	unifiClient := unifi.NewClient
+	if pin := cfg.UniFiCertSHA256; pin != nil {
+		unifiClient = func() *http.Client { return unifi.NewPinnedClient(pin) }
+	} else {
+		slog.Warn("UNIFI_CERT_SHA256 not set: UniFi's certificate is not checked")
+	}
+	publicRoots, err := server.LoadPublicPool(cfg.CAFile)
 	if err != nil {
 		return err
 	}
+	hookHTTP := &http.Client{Timeout: 10 * time.Second,
+		Transport: &http.Transport{TLSClientConfig: &tls.Config{RootCAs: publicRoots, MinVersion: tls.VersionTLS12}}}
+	prov, err := newProvisioner(cfg, passwords, idpHTTP, hookHTTP, unifiClient)
+	if err != nil {
+		return err
+	}
+	s, err := server.New(oidc.ClientContext(context.Background(), idpHTTP), cfg, unifiClient(), passwords, prov)
+	if err != nil {
+		return err
+	}
+	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, os.Interrupt)
+	defer stop()
 	if prov != nil {
 		if prov.HasDirectory() {
-			go prov.Run(context.Background())
+			go prov.Run(ctx)
 		} else {
 			slog.Warn("DIRECTORY=none: accounts of people who leave are not removed automatically")
 		}
@@ -68,30 +88,51 @@ func run() error {
 
 	go func() {
 		health := &http.Server{Addr: cfg.HealthAddr, ReadHeaderTimeout: 5 * time.Second,
+			ReadTimeout: 10 * time.Second, WriteTimeout: 10 * time.Second, IdleTimeout: time.Minute,
 			Handler: http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusNoContent) })}
 		slog.Error("health listener stopped", "err", health.ListenAndServe())
 	}()
 
+	clientRoots, err := server.LoadPool(cfg.ClientCAFile)
+	if err != nil {
+		return err
+	}
 	reloader := server.NewCertReloader(cfg.CertFile, cfg.KeyFile)
 	srv := &http.Server{
 		Addr:              cfg.ListenAddr,
 		Handler:           s.Handler(),
 		ReadHeaderTimeout: 5 * time.Second,
-		TLSConfig:         server.TLSConfig(roots, cfg.GatewayName, reloader.Get),
+		ReadTimeout:       15 * time.Second,
+		WriteTimeout:      2 * time.Minute, // a first sign-in makes several UniFi calls
+		IdleTimeout:       2 * time.Minute,
+		TLSConfig:         server.TLSConfig(clientRoots, cfg.GatewayName, reloader.Get),
 	}
 	slog.Info("listening", "addr", cfg.ListenAddr)
-	return srv.ListenAndServeTLS("", "")
+	failed := make(chan error, 1)
+	go func() { failed <- srv.ListenAndServeTLS("", "") }()
+	select {
+	case err := <-failed:
+		return err
+	case <-ctx.Done():
+	}
+	slog.Info("shutting down")
+	grace, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	return srv.Shutdown(grace) // lets sign-ins in flight finish
 }
 
 // newProvisioner returns nil unless PROVISION=true.
-func newProvisioner(cfg *config.Config, passwords secrets.Source, idpHTTP *http.Client) *provision.Provisioner {
+func newProvisioner(cfg *config.Config, passwords secrets.Source, idpHTTP, hookHTTP *http.Client, unifiClient func() *http.Client) (*provision.Provisioner, error) {
 	pc := cfg.Provision
 	if !pc.Enabled {
-		return nil
+		return nil, nil
 	}
-	store := passwords.(secrets.Store) // config only allows writable sources here
+	store, ok := passwords.(secrets.Store)
+	if !ok {
+		return nil, errors.New("PROVISION needs a writable password store")
+	}
 	admin := func(user, key string) *unifi.Admins {
-		return unifi.NewAdmins(cfg.Upstream, cfg.Host, user, unifi.NewClient(),
+		return unifi.NewAdmins(cfg.Upstream, cfg.Host, user, unifiClient(),
 			func(ctx context.Context) (string, error) { return store.Password(ctx, key) })
 	}
 	var owner *unifi.Admins
@@ -100,8 +141,8 @@ func newProvisioner(cfg *config.Config, passwords secrets.Source, idpHTTP *http.
 	}
 	var notifier *provision.Notifier
 	if pc.SuperMode == "notify" {
-		notifier = provision.NewNotifier(pc.Webhook, idpHTTP)
+		notifier = provision.NewNotifier(pc.Webhook, hookHTTP)
 	}
 	return provision.New(pc, store, admin(pc.AdminUser, pc.ProvisionKey), owner, notifier,
-		directory.New(cfg.Directory, idpHTTP))
+		directory.New(cfg.Directory, idpHTTP)), nil
 }

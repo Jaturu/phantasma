@@ -44,6 +44,8 @@ jobs:
         run: go vet ./...
       - name: Test
         run: go test -race -count=1 -coverpkg=./src/... -coverprofile=coverage.out ./... && go tool cover -func=coverage.out | tail -1
+      - name: Known vulnerabilities
+        run: go run golang.org/x/vuln/cmd/govulncheck@v1.10.0 ./...
       - name: Every startup validation rule is tested
         run: bash scripts/check-validation-coverage.sh coverage.out
 

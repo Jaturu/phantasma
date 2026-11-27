@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -179,5 +180,28 @@ func TestNewDirectory(t *testing.T) {
 	}
 	if New(Config{Kind: "none"}, nil) != nil {
 		t.Fatal("none must disable the directory")
+	}
+}
+
+// A directory whose paging never ends must be an error, so nobody is removed on a partial list.
+func TestAuthentikPagingIsBounded(t *testing.T) {
+	next := func(page int) int { return page } // repeats its own page number
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/api/v3/core/groups/" {
+			_ = json.NewEncoder(w).Encode(map[string]any{"results": []map[string]string{{"name": "g"}}})
+			return
+		}
+		page, _ := strconv.Atoi(r.URL.Query().Get("page"))
+		_ = json.NewEncoder(w).Encode(map[string]any{"pagination": map[string]int{"next": next(page)},
+			"results": []map[string]string{{"email": "a@example.com"}}})
+	}))
+	defer srv.Close()
+	g := authentik{api: srv.URL, client: srv.Client()}
+	if _, err := g.Members(context.Background(), "g"); err == nil || !strings.Contains(err.Error(), "does not advance") {
+		t.Fatalf("repeated page: %v", err)
+	}
+	next = func(page int) int { return page + 1 } // never reaches the end
+	if _, err := g.Members(context.Background(), "g"); err == nil || !strings.Contains(err.Error(), "pages") {
+		t.Fatalf("endless pages: %v", err)
 	}
 }

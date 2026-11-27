@@ -64,6 +64,24 @@ func TestLoadConfig(t *testing.T) {
 		t.Fatalf("unexpected config: %+v", c)
 	}
 
+	e := validEnv(t)
+	e["ALLOW_INSECURE_HTTP"], e["OIDC_ISSUER"] = "true", "http://auth.example.test/"
+	e["OIDC_REQUIRE_VERIFIED_EMAIL"] = "no"
+	e["UNIFI_CERT_SHA256"] = strings.Repeat("AB:", 31) + "ab"
+	if c, err = load(e); err != nil || c.RequireVerifiedEmail || len(c.UniFiCertSHA256) != 32 {
+		t.Fatalf("optional settings: %+v, %v", c, err)
+	}
+	if c.ClientCAFile != c.CAFile {
+		t.Fatal("CLIENT_CA_FILE should default to ROOT_CA_FILE")
+	}
+	e["CLIENT_CA_FILE"] = e["TLS_CERT_FILE"]
+	if c, err = load(e); err != nil || c.ClientCAFile != e["TLS_CERT_FILE"] {
+		t.Fatalf("client CA: %v", err)
+	}
+	if c, _ = load(validEnv(t)); !c.RequireVerifiedEmail || c.UniFiCertSHA256 != nil {
+		t.Fatal("verified email should be required by default, with no pin")
+	}
+
 	dir := t.TempDir()
 	tests := map[string]func(map[string]string){
 		"http external url": func(e map[string]string) { e["EXTERNAL_URL"] = "http://console.example.test" },
@@ -72,6 +90,15 @@ func TestLoadConfig(t *testing.T) {
 		"missing accounts":  func(e map[string]string) { e["ACCOUNTS_FILE"] = filepath.Join(dir, "nope") },
 		"bad accounts":      func(e map[string]string) { e["ACCOUNTS_FILE"] = write(t, dir, "bad.json", []byte(`{"a@x":"../x"}`)) },
 		"missing ca":        func(e map[string]string) { e["ROOT_CA_FILE"] = filepath.Join(dir, "nope") },
+		"missing client ca": func(e map[string]string) { e["CLIENT_CA_FILE"] = filepath.Join(dir, "nope") },
+		"http issuer":       func(e map[string]string) { e["OIDC_ISSUER"] = "http://auth.example.test/" },
+		"bad insecure flag": func(e map[string]string) { e["ALLOW_INSECURE_HTTP"] = "maybe" },
+		"bad verified flag": func(e map[string]string) { e["OIDC_REQUIRE_VERIFIED_EMAIL"] = "maybe" },
+		"short unifi pin":   func(e map[string]string) { e["UNIFI_CERT_SHA256"] = "abcd" },
+		"bad unifi pin":     func(e map[string]string) { e["UNIFI_CERT_SHA256"] = strings.Repeat("zz", 32) },
+		"empty account key": func(e map[string]string) { e["ACCOUNTS_FILE"] = write(t, dir, "k.json", []byte(`{" ":"alice"}`)) },
+		"binding-key name":  func(e map[string]string) { e["ACCOUNTS_FILE"] = write(t, dir, "s.json", []byte(`{"a@x":"alice.sub"}`)) },
+		"dot-dot username":  func(e map[string]string) { e["ACCOUNTS_FILE"] = write(t, dir, "d.json", []byte(`{"a@x":".."}`)) },
 	}
 	for name, mutate := range tests {
 		t.Run(name, func(t *testing.T) {
@@ -178,7 +205,7 @@ func TestLoadConfigProvision(t *testing.T) {
 	}
 	p := c.Provision
 	if !p.Enabled || len(p.Rules) != 1 || p.Rules[0].Group != "unifi-admins" || p.Rules[0].Role != "Network Admin" ||
-		p.Prefix != "sso-" || p.Interval != 5*time.Minute || c.Directory.URL != "https://auth.example.test" || c.Directory.Kind != "authentik" ||
+		p.Prefix != "sso-" || p.Interval != 5*time.Minute || p.MaxRemovals != 100 || c.Directory.URL != "https://auth.example.test" || c.Directory.Kind != "authentik" ||
 		c.PasswordsSecret != "phantasma-passwords" || p.ProvisionKey != "provisioner" || p.OwnerUser != "" {
 		t.Fatalf("unexpected provision config: %+v", p)
 	}
@@ -193,10 +220,20 @@ func TestLoadConfigProvision(t *testing.T) {
 	}
 
 	for name, mutate := range map[string]func(map[string]string){
-		"read-only files dir":  func(e map[string]string) { e["PASSWORD_SOURCE"] = "files"; e["PASSWORDS_DIR"] = "/nonexistent" },
-		"bad flag":             func(e map[string]string) { e["PROVISION"] = "maybe" },
-		"short interval":       func(e map[string]string) { e["RECONCILE_INTERVAL"] = "10s" },
-		"bad prefix":           func(e map[string]string) { e["PROVISION_PREFIX"] = "sso/" },
+		"read-only files dir": func(e map[string]string) { e["PASSWORD_SOURCE"] = "files"; e["PASSWORDS_DIR"] = "/nonexistent" },
+		"bad flag":            func(e map[string]string) { e["PROVISION"] = "maybe" },
+		"short interval":      func(e map[string]string) { e["RECONCILE_INTERVAL"] = "10s" },
+		"zero removals":       func(e map[string]string) { e["RECONCILE_MAX_REMOVALS"] = "0" },
+		"bad removals":        func(e map[string]string) { e["RECONCILE_MAX_REMOVALS"] = "many" },
+		"bad prefix":          func(e map[string]string) { e["PROVISION_PREFIX"] = "sso/" },
+		"short prefix":        func(e map[string]string) { e["PROVISION_PREFIX"] = "s-" },
+		"http directory":      func(e map[string]string) { e["DIRECTORY_URL"] = "http://auth.example.test" },
+		"account is provisioner": func(e map[string]string) {
+			e["ACCOUNTS_FILE"] = write(t, t.TempDir(), "a.json", []byte(`{"a@example.test":"provisioner"}`))
+		},
+		"account has prefix": func(e map[string]string) {
+			e["ACCOUNTS_FILE"] = write(t, t.TempDir(), "a.json", []byte(`{"a@example.test":"sso-byhand"}`))
+		},
 		"provisioner prefixed": func(e map[string]string) { e["PROVISIONER_USERNAME"] = "sso-bot" },
 		"owner prefixed":       func(e map[string]string) { e["OWNER_USERNAME"] = "sso-owner" },
 		"no api token":         func(e map[string]string) { delete(e, "DIRECTORY_TOKEN_FILE") },
@@ -214,6 +251,12 @@ func TestLoadConfigProvision(t *testing.T) {
 		if _, err := load(e); err == nil {
 			t.Fatalf("%s: expected an error", name)
 		}
+	}
+	e = provisionEnv(t)
+	e["ALLOW_INSECURE_HTTP"], e["DIRECTORY_URL"] = "true", "http://auth.example.test"
+	e["ACCOUNTS_FILE"] = write(t, t.TempDir(), "a.json", []byte(`{"a@example.test":"byhand"}`))
+	if c, err = load(e); err != nil || c.Accounts["a@example.test"] != "byhand" {
+		t.Fatalf("hand-made account beside provisioning: %v", err)
 	}
 	e = provisionEnv(t)
 	e["PROVISION"] = "false"
@@ -242,6 +285,10 @@ func TestLoadConfigSuperAdminMode(t *testing.T) {
 		"owner mode without owner": func(e map[string]string) { e["SUPER_ADMIN_MODE"] = "owner" },
 		"notify with owner":        func(e map[string]string) { e["SUPER_ADMIN_MODE"] = "notify"; e["OWNER_USERNAME"] = "owner" },
 		"unknown mode":             func(e map[string]string) { e["SUPER_ADMIN_MODE"] = "maybe" },
+		"http webhook": func(e map[string]string) {
+			e["SUPER_ADMIN_MODE"] = "notify"
+			e["NOTIFY_WEBHOOK_URL"] = "http://hooks.example.test/x"
+		},
 		"bad webhook": func(e map[string]string) {
 			e["SUPER_ADMIN_MODE"] = "notify"
 			e["NOTIFY_WEBHOOK_URL"] = "ftp://x"

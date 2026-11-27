@@ -4,10 +4,12 @@
 package provision
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -135,5 +137,38 @@ func TestNotifierDedupAndRetry(t *testing.T) {
 		if !strings.Contains(msg, "sso-z (z@example.com)") {
 			t.Fatalf("%s: %q", act, msg)
 		}
+	}
+}
+
+// An account waiting for promotion is still a plain admin, so reconcile syncs its groups.
+func TestPendingPromotionKeepsGroupsInStep(t *testing.T) {
+	f := testutil.NewFakeUniFi(t)
+	hook := newWebhook(t)
+	ctx := context.Background()
+	rules := []Rule{{Group: "unifi-superadmins", Role: "Super Admin", FallbackRole: "Network Admin", UniFiGroups: []string{"Bosses"}},
+		{Group: "unifi-admins", Role: "Network Admin", UniFiGroups: []string{"Staff"}}}
+	p, _ := newTestProvisioner(t, f, fakeDir{}, false)
+	p.cfg.Rules, p.cfg.SuperMode = rules, "notify"
+	p.notify = NewNotifier(hook.srv.URL, hook.srv.Client())
+	boss, _ := p.Ensure(ctx, "boss@example.com", "Boss", &rules[1])
+	p.dir = fakeDir{Groups: map[string][]string{"unifi-superadmins": {"boss@example.com"}, "unifi-admins": {}}}
+	if err := p.reconcile(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if !f.InGroup("Bosses", boss) || f.InGroup("Staff", boss) || strings.Join(hook.actions(), ",") != "promote" {
+		t.Fatalf("groups not synced or extra requests: %v", hook.actions())
+	}
+}
+
+func TestNotifierKeepsWebhookURLOutOfLog(t *testing.T) {
+	var buf bytes.Buffer
+	old := slog.Default()
+	slog.SetDefault(slog.New(slog.NewJSONHandler(&buf, nil)))
+	defer slog.SetDefault(old)
+	for _, u := range []string{"https://127.0.0.1:1/services/SECRETTOKEN", "https://bad host/SECRETTOKEN"} {
+		NewNotifier(u, &http.Client{Timeout: time.Second}).notify(context.Background(), ownerAction{Action: "promote", Username: "sso-x"})
+	}
+	if strings.Contains(buf.String(), "SECRETTOKEN") || strings.Count(buf.String(), "notification failed") != 2 {
+		t.Fatalf("log: %s", buf.String())
 	}
 }
