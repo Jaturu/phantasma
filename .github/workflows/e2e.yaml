@@ -66,28 +66,7 @@ jobs:
           REF: ${{ github.ref }}
           INPUT_IMAGE: ${{ inputs.unifi_image }}
           NEWEST_RELEASE: ${{ inputs.newest_release }}
-        run: |
-          set -euo pipefail
-          IMAGE=${INPUT_IMAGE:-ghcr.io/jaturu/unifi-os-server:latest}
-          RELEASE=
-          [[ $REF =~ ^refs/tags/v[0-9]+\.[0-9]+\.[0-9]+$ ]] && RELEASE=${REF#refs/tags/v}
-          if [ "$NEWEST_RELEASE" = true ]; then
-            git fetch -q --depth=1 origin 'refs/tags/v*:refs/tags/v*'
-            TAG=$(git tag -l 'v*' --sort=-v:refname | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | head -1)
-            git checkout -q "$TAG"
-            RELEASE=${TAG#v}
-          fi
-          docker pull -q "$IMAGE"
-          UOS=$(docker image inspect -f '{{range .Config.Env}}{{println .}}{{end}}' "$IMAGE" |
-            sed -n 's/^UOS_SERVER_VERSION=//p')
-          [[ $UOS =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || UOS=
-          echo "UNIFI_IMAGE=$IMAGE" >> "$GITHUB_ENV"
-          { echo "release=$RELEASE"; echo "uos_version=$UOS"; } >> "$GITHUB_OUTPUT"
-          echo "trigger: $EVENT on $REF"
-          echo "phantasma release: ${RELEASE:-none}"
-          echo "UniFi image: $IMAGE"
-          echo "UniFi OS Server version: ${UOS:-unknown}"
-          docker version --format 'docker {{.Server.Version}}'
+        run: scripts/e2e-target.sh
       - name: Run end-to-end tests
         run: bash test/e2e/run.sh
 
@@ -110,21 +89,7 @@ jobs:
           RELEASE: ${{ needs.e2e.outputs.release }}
           UOS: ${{ needs.e2e.outputs.uos_version }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
-        run: |
-          set -euo pipefail
-          scripts/record-compat.sh "$RELEASE" "$UOS"
-          if git diff --quiet; then echo "already recorded"; exit 0; fi
-          BRANCH="compat/$RELEASE-uos-$UOS"
-          if git ls-remote --exit-code --heads origin "$BRANCH" >/dev/null; then
-            echo "$BRANCH already exists"; exit 0
-          fi
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git switch -c "$BRANCH"
-          git commit -qam "Record UniFi OS Server $UOS for $RELEASE"
-          git push -q origin "$BRANCH"
-          gh pr create --head "$BRANCH" --title "Record UniFi OS Server $UOS for $RELEASE" \
-            --body "The end-to-end suite of phantasma $RELEASE passed against UniFi OS Server $UOS: $RUN_URL"
+        run: scripts/open-compat-pr.sh "$RELEASE" "$UOS" "$RUN_URL"
 
   # A failure of the newest release against a new UniFi OS Server image opens an issue.
   report-failure:
@@ -133,20 +98,14 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions:
+      contents: read
       issues: write
     steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Open an issue
         env:
           GH_TOKEN: ${{ github.token }}
-          GH_REPO: ${{ github.repository }}
           RELEASE: ${{ needs.e2e.outputs.release }}
           UOS: ${{ needs.e2e.outputs.uos_version }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
-        run: |
-          set -euo pipefail
-          TITLE="End-to-end suite fails on UniFi OS Server ${UOS:-image build}"
-          if [ -n "$(gh issue list --state open --search "\"$TITLE\" in:title" --json number -q '.[].number')" ]; then
-            echo "an open issue already covers this"; exit 0
-          fi
-          gh issue create --title "$TITLE" \
-            --body "phantasma ${RELEASE:-unknown release} failed the end-to-end suite against a new UniFi OS Server image: $RUN_URL"
+        run: scripts/report-e2e-failure.sh "$RELEASE" "$UOS" "$RUN_URL"
