@@ -1,0 +1,89 @@
+name: Rescan
+
+# Re-scans the SBOM attached to the latest release, so a vulnerability
+# published after release still turns a run red. No rebuild, no image pull.
+on:
+  schedule:
+    # After the nightly scanners build at 06:17 UTC.
+    - cron: "17 8 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}
+  cancel-in-progress: false
+
+env:
+  IMAGE: ghcr.io/jaturu/phantasma
+  SCANNERS_IMAGE: ghcr.io/jaturu/scanners:slim
+
+jobs:
+  rescan:
+    name: rescan ${{ matrix.platform }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      packages: read
+    strategy:
+      fail-fast: false
+      matrix:
+        platform: [linux/amd64, linux/arm64]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Derive platform slug
+        run: echo "SLUG=${{ matrix.platform }}" | tr '/' '-' >> "$GITHUB_ENV"
+
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Install crane
+        uses: imjasonh/setup-crane@feee3b6bb0d4c68370f256a4502498c9227e5c6b # v0.7
+        with:
+          version: v0.21.7
+
+      - name: Install oras
+        uses: oras-project/setup-oras@5e2f2482b30b0cb3e14e67f89a80c88c659a7c63 # v2.0.3
+        with:
+          version: 1.3.3
+
+      - name: Pull the scanners image
+        run: |
+          docker pull --quiet "$SCANNERS_IMAGE"
+          ref="$(docker inspect --format '{{index .RepoDigests 0}}' "$SCANNERS_IMAGE")"
+          echo "SCANNERS_REF=${ref}" >> "$GITHUB_ENV"
+          SCANNERS_REF="$ref" scripts/scan.sh grype version
+
+      - name: Pull the published SBOM for this platform
+        run: |
+          digest="$(crane digest --platform '${{ matrix.platform }}' "${IMAGE}:latest")"
+          referrer="$(oras discover --format json "${IMAGE}@${digest}" \
+            | jq -r '.referrers[]
+                | select(.artifactType=="application/vnd.cyclonedx+json") | .digest')"
+          case "$(printf '%s' "$referrer" | wc -w)" in
+            1) ;;
+            *) echo "expected one SBOM referrer, got: ${referrer}" >&2; exit 1;;
+          esac
+          oras pull -o . "${IMAGE}@${referrer}"
+          echo "Rescanning ${IMAGE}:latest ${{ matrix.platform }} at ${digest}"
+
+      - name: Grype re-scan (report and gate)
+        run: |
+          scripts/scan.sh grype "sbom:sbom.cyclonedx.${SLUG}.json" \
+            --config .grype-ignore.yaml --output table \
+            --output "json=grype-report.${SLUG}.json" --fail-on high
+
+      - name: Upload re-scan report
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: rescan-${{ env.SLUG }}
+          path: grype-report.${{ env.SLUG }}.json
+          if-no-files-found: warn
+          retention-days: 30
