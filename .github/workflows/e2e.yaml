@@ -31,12 +31,16 @@ on:
       unifi_image:
         description: UniFi OS Server image to test against
         default: ghcr.io/jaturu/unifi-os-server:latest
+      newest_release:
+        description: Test the newest release tag instead of the chosen branch
+        type: boolean
+        default: false
 
 permissions:
   contents: read
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
+  group: ${{ github.workflow }}-${{ github.ref }}-${{ inputs.newest_release && inputs.unifi_image || '' }}
   cancel-in-progress: true
 
 jobs:
@@ -50,17 +54,58 @@ jobs:
       (github.event_name == 'schedule' && vars.E2E_WEEKLY == 'true')
     runs-on: ubuntu-24.04
     timeout-minutes: 40
-    env:
-      UNIFI_IMAGE: ${{ inputs.unifi_image || 'ghcr.io/jaturu/unifi-os-server:latest' }}
+    outputs:
+      release: ${{ steps.target.outputs.release }}
+      uos_version: ${{ steps.target.outputs.uos_version }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - name: Show what is under test
+      - name: Choose what to test
+        id: target
         env: # passed through env, never pasted into the script
           EVENT: ${{ github.event_name }}
-          REF: ${{ github.ref_name }}
-        run: |
-          echo "trigger: $EVENT on $REF"
-          echo "UniFi image: $UNIFI_IMAGE"
-          docker version --format 'docker {{.Server.Version}}'
+          REF: ${{ github.ref }}
+          INPUT_IMAGE: ${{ inputs.unifi_image }}
+          NEWEST_RELEASE: ${{ inputs.newest_release }}
+        run: scripts/e2e-target.sh
       - name: Run end-to-end tests
         run: bash test/e2e/run.sh
+
+  # A pass of a release records the UniFi OS Server version in docs/compatibility.md.
+  record:
+    needs: e2e
+    if: needs.e2e.outputs.release != '' && needs.e2e.outputs.uos_version != ''
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: write
+      pull-requests: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+      - name: Open a pull request for the new row
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE: ${{ needs.e2e.outputs.release }}
+          UOS: ${{ needs.e2e.outputs.uos_version }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: scripts/open-compat-pr.sh "$RELEASE" "$UOS" "$RUN_URL"
+
+  # A failure of the newest release against a new UniFi OS Server image opens an issue.
+  report-failure:
+    needs: e2e
+    if: failure() && inputs.newest_release
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      issues: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Open an issue
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE: ${{ needs.e2e.outputs.release }}
+          UOS: ${{ needs.e2e.outputs.uos_version }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: scripts/report-e2e-failure.sh "$RELEASE" "$UOS" "$RUN_URL"

@@ -1,0 +1,26 @@
+name: UniFi OS Server check
+
+# Runs the end-to-end suite of the newest release against a new UniFi OS Server image.
+on:
+  schedule:
+    - cron: "37 11 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      actions: write
+      issues: read
+      pull-requests: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Start the suite if the newest image is untested
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: scripts/check-unifi-image.sh jaturu/unifi-os-server
