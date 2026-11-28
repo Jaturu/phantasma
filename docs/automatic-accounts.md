@@ -1,10 +1,10 @@
-# Step 10 (optional): Automatic accounts
+# Automatic accounts (recommended)
 
 With automatic accounts, nobody creates or deletes UniFi admins by hand. Group membership in your identity provider is the only list to maintain.
 
 - First sign-in: when a group member without a UniFi account comes through `/sso/`, phantasma creates a local admin for them, generates a 256-bit random password, stores it, and signs them in.
 - Leaving: every `RECONCILE_INTERVAL`, phantasma asks the configured directory for each mapped group's active members, then deactivates and deletes every managed UniFi account whose person is no longer in it, along with the stored password. The gateway already blocks them on their next request, so this is cleanup.
-- Naming: managed accounts are `<PROVISION_PREFIX><email local part>-<16 hex characters from a hash of the email>`, for example `sso-alice-3f2a9c41d07be865`, with the display name from the ID token and last name `(SSO)`. Accounts created by earlier versions carry 6 hex characters and keep that name. Only accounts with the prefix are ever removed, so the owner, the provisioner, break-glass and hand-made admins are never touched.
+- Naming: managed accounts are `<PROVISION_PREFIX><email local part>-<16 hex characters from a hash of the email>`, for example `sso-alice-3f2a9c41d07be865`, with the display name from the ID token and last name `(SSO)`. Accounts created by earlier versions carry 6 hex characters and keep that name. Only accounts with the prefix are ever removed, so the owner, the provisioner and hand-made admins are never touched.
 - Binding: at its first sign-in an account is tied to that person's OIDC subject (`sub`), stored under the username in a binding store kept apart from the passwords. From then on only that subject can use the account, even if someone else's token carries the same email. This covers hand-made accounts too while `PROVISION=true`. The binding is removed with the account.
 - Safety: if a group lookup fails, a mapped group does not exist, or every mapped group comes back empty, nothing is removed and the error is logged. One empty group among several is taken at its word, so its members' accounts are removed. A run removes at most `RECONCILE_MAX_REMOVALS` accounts, 100 by default.
 - Repair: if a managed account exists but its stored password is missing, phantasma sets a new password through UniFi's API at the next sign-in of the bound person. If the binding is missing too, nothing shows whose account it is, so the sign-in is refused until an administrator steps in. See [Losing the password store](#losing-the-password-store).
@@ -13,7 +13,7 @@ UniFi's permissions shape this. Only the owner can create Super Admins. A Super 
 
 1. Create the role for staff. In Admins & Users, open Roles and create `Network Admin` (or a name of your choice) with the permissions staff need, for example full Network application rights and nothing else. Set `PROVISION_ROLE` to that name.
 
-2. From the owner account, create the provisioning account: a local Super Admin named `provisioner` (no `sso-` prefix) with a generated password. Nobody signs in with it. Treat it like break-glass.
+2. From the owner account, create the provisioning account: a local Super Admin named `provisioner` (no `sso-` prefix) with a generated password. Nobody signs in with it.
 
 3. Choose a writable password store. Bindings go to a second place of the same kind, so resetting the passwords does not release the accounts. Outside Kubernetes, `PASSWORD_SOURCE=files` with `PASSWORDS_DIR` and `BINDINGS_DIR` on writable volumes also works: phantasma writes each entry atomically with mode 0600, and refuses to start if either directory is not writable or both are the same.
 
@@ -154,7 +154,7 @@ Mode `owner`:
 1. Store the owner's password in the password store under the key `owner` (or set `OWNER_PASSWORD_KEY`).
 2. Set `OWNER_USERNAME` to the owner's UniFi username. `SUPER_ADMIN_MODE` defaults to `owner` once it is set.
 
-Everything that does not involve a Super Admin still runs as the provisioning account. Weigh this before turning it on. The owner can do everything in UniFi, so anyone who takes over phantasma, or a bug in it, could then control the whole console. phantasma also signs in as the owner, and UniFi locks an account after 5 wrong passwords, so a stale stored owner password would lock the owner out. Keep break-glass working independently of it.
+Everything that does not involve a Super Admin still runs as the provisioning account. Weigh this before turning it on. The owner can do everything in UniFi, so anyone who takes over phantasma, or a bug in it, could then control the whole console. phantasma also signs in as the owner, and UniFi locks an account after 5 wrong passwords, so a stale stored owner password would lock the owner out.
 
 Mode `notify`:
 
@@ -204,7 +204,7 @@ The person making the change does it from the owner account in Admins & Users. T
    | They sign in again | No new account, same username |
    | Remove them from the group in your identity provider | Within `RECONCILE_INTERVAL` the log shows `removed UniFi account` and the account is gone |
    | Move someone to another mapped group | At their next sign-in, or within `RECONCILE_INTERVAL`, the log shows `changed UniFi role` and their UniFi groups follow |
-   | Owner, provisioner and break-glass admins | Untouched |
+   | Owner, provisioner and hand-made admins | Untouched |
 
 ## Losing the password store
 

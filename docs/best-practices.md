@@ -48,12 +48,10 @@ phantasma is password-based SSO for an app that has no SSO of its own, so its sa
 
 ## Accounts phantasma uses
 
-- Do: create a dedicated `provisioner` Super Admin that no person signs in with, and treat its password like break-glass.
+- Do: create a dedicated `provisioner` Super Admin that no person signs in with.
   Risk if not: if it is shared with a person, their mistakes or lockouts break provisioning. If it leaks, the holder can create admins with any custom role and remove managed accounts.
 - Do: leave `sso-` accounts to phantasma. Do not edit their passwords or usernames by hand, and give hand-made admins names without the prefix.
   Risk if not: a changed password locks that account after 5 sign-ins, and a hand-made account with the prefix can be deleted at the next reconcile.
-- Do: keep one break-glass local admin outside phantasma, reachable only through `kubectl port-forward`, and rotate its password after each use.
-  Risk if not: an outage of the identity provider, the gateway or phantasma locks everyone out. Break-glass is a deliberate backdoor, so limit it to people who already hold cluster admin rights.
 
 ## Password storage
 
@@ -64,7 +62,7 @@ phantasma is password-based SSO for an app that has no SSO of its own, so its sa
 | `vault` | Automatic accounts with an audit trail | Vault becomes part of every sign-in, so a sealed or unreachable Vault stops sign-ins |
 
 - Do: limit who can read Secrets in the namespace, keep Kubernetes audit logging on, and make sure etcd encrypts Secrets at rest.
-- Do: with `kubernetes`, grant only `get` and `patch` on that one Secret by name, as in Step 10.
+- Do: with `kubernetes`, grant only `get` and `patch` on that one Secret by name, as in [Automatic accounts](automatic-accounts.md).
   Risk if not: a broader role lets a compromised phantasma read every Secret in the namespace.
 - Remember that anyone who can read the password store can usually also reach UniFi through the cluster, so these passwords are about as sensitive as cluster access itself.
 
@@ -81,7 +79,7 @@ phantasma is password-based SSO for an app that has no SSO of its own, so its sa
 ## Upgrades and operations
 
 - Do: test each new UniFi OS Server version on a disposable instance with the live tests (see Development) before upgrading.
-  Risk if not: phantasma relies on UniFi APIs that Ubiquiti does not document. A change can stop provisioning or sign-in. It shows up as errors in the log, not as a security hole, but nobody can sign in until it is fixed.
+  Risk if not: phantasma relies on UniFi's internal APIs, which can change between releases. A change can stop provisioning or sign-in. It shows up as errors in the log, not as a security hole, but nobody can sign in until it is fixed.
 - Do: run one replica.
   Risk if not: two replicas can create the same account at once, and the one that loses removes the stored password. The next sign-in repairs it, but that sign-in fails first.
 - Do: pin the phantasma image to a version or digest, not a moving tag.

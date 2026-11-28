@@ -21,6 +21,6 @@
 | `owner action needed` | `SUPER_ADMIN_MODE=notify` is asking a person to make a change. The rest of the line says what |
 | `removal limit reached` | A reconcile run found more accounts to remove than `RECONCILE_MAX_REMOVALS`. The rest go in the next runs. If you did not expect that many people to leave, check the directory credential and group names before they do |
 | `account changes failed` | Some accounts could not be changed. The lines before it name each account and the UniFi error |
-| `updating Secret ... status 403` | The Role or RoleBinding from Step 10 is missing, or a Secret name differs from `PASSWORDS_SECRET` or `BINDINGS_SECRET` |
+| `updating Secret ... status 403` | The Role or RoleBinding from [Automatic accounts](automatic-accounts.md) is missing, or a Secret name differs from `PASSWORDS_SECRET` or `BINDINGS_SECRET` |
 | authentik says "The request is otherwise malformed" | The authentik OAuth2 provider has no grant types. Set Authorization code |
 | TLS errors between gateway and phantasma | The client certificate name differs from `GATEWAY_CERT_NAME`, or `BackendTLSPolicy` points at the wrong CA or hostname |

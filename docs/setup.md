@@ -11,6 +11,16 @@ phantasma works with any OpenID Connect provider that can put group or role name
 | `private-root-ca` | ConfigMap in `unifi` holding that CA as `ca.crt` |
 | `my-gateway` | Gateway resource in `envoy-gateway-system` |
 
+## Automatic accounts are recommended
+
+With automatic accounts, phantasma creates each person's UniFi account on their first sign-in and removes it when they leave your identity provider's groups. Nobody creates UniFi admins, handles their passwords or has to remember to delete them. Hand-made accounts are supported, but then every person joining or leaving is a manual change in UniFi and in your secrets.
+
+To use automatic accounts, read [Automatic accounts](automatic-accounts.md) first, then follow this guide with these changes:
+
+- Skip Step 1. Create the staff role and the provisioning account described in Automatic accounts instead.
+- In Step 4, leave out the account map, and store only the provisioning account's password.
+- In Step 5, add the Deployment settings from Automatic accounts.
+
 ## Before you start
 
 - UniFi OS Server running behind Envoy Gateway, reachable at `https://unifi.example.com`.
@@ -18,7 +28,7 @@ phantasma works with any OpenID Connect provider that can put group or role name
 - An OIDC identity provider that can put group or role names in the ID token, and a forward-auth service for the gate. The examples use authentik and its Kubernetes outpost. See [Other identity providers and gateways](#other-identity-providers-and-gateways).
 - cert-manager with a ClusterIssuer for your private CA.
 - A way to keep secrets out of Git in plain text, such as sops.
-- The image `ghcr.io/jaturu/phantasma`. While the package is private, add an `imagePullSecrets` entry with a token that has `read:packages`.
+- The image `ghcr.io/jaturu/phantasma`.
 
 ## Step 1: Create a UniFi account per person
 
@@ -30,7 +40,6 @@ phantasma works with any OpenID Connect provider that can put group or role name
 
 2. In the UniFi OS console, open Admins & Users (people icon at the bottom of the left sidebar) and choose Create New.
 3. Turn on Restrict to Local Access Only. Use a username matching the person, for example `alice`, paste the generated password, and pick the role they need.
-4. Keep one separate local admin as break-glass. It is not listed in `ACCOUNTS_FILE` and is reached only through `kubectl port-forward` when everything else is down.
 
 ## Step 2: Configure your identity provider (authentik example)
 
@@ -373,7 +382,6 @@ This step uses authentik's outpost as the forward-auth service. With another ser
 | Calling phantasma from another pod | Refused during the TLS handshake |
 | `curl -k https://<LoadBalancer IP>/` | No answer on 443 |
 | Devices inform and adopt | Unchanged, on 8080 |
-| Break-glass admin through `kubectl -n unifi port-forward svc/unifi-unifi-os-server-webui 8443:443` | Normal UniFi login works |
 
 phantasma logs one JSON line per sign-in with `signed in`, the email and the UniFi username. It never logs passwords, tokens or cookies.
 
@@ -429,6 +437,6 @@ Leave `PASSWORD_SOURCE=files` until Vault or OpenBao is running. With `PASSWORD_
 
 5. Sign in once through `/sso/` and check Vault's audit log for the read of `secret/data/phantasma/<username>`.
 
-If Vault is sealed or unreachable, sign-in through `/sso/` fails until it is back. The break-glass admin does not depend on Vault.
+If Vault is sealed or unreachable, sign-in through `/sso/` fails until it is back.
 
-The optional next step is [automatic accounts](automatic-accounts.md).
+With automatic accounts, finish with the remaining steps in [Automatic accounts](automatic-accounts.md).
