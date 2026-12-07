@@ -1,0 +1,6 @@
+{
+  "schemaVersion": 1,
+  "label": "vulnerabilities",
+  "message": "0 critical, 0 high, 0 medium, 0 low",
+  "color": "brightgreen"
+}
