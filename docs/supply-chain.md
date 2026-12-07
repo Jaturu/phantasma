@@ -10,18 +10,27 @@ Release images are built by the `image` job in `.github/workflows/ci.yaml` for e
 
 1. Build both platforms and push by digest only, with no tag.
 2. Generate a Syft SBOM for each platform digest.
-3. Scan each SBOM with Grype. A High or Critical finding fails the run. Exceptions go in `.grype-ignore.yaml` with a reason.
+3. Scan each SBOM with Grype. Findings are reported and never block a release. Exceptions go in `.grype-ignore.yaml` with a reason.
 4. Attach the SBOM and the Grype report to each platform digest.
 5. Sign the index recursively and verify the signature.
 6. Add the release tags (`<version>`, `<major>.<minor>`, `latest`, `sha-<commit>`).
 
-Tags come last, so a failed gate or signature leaves an untagged digest and no release. Grype comes from `ghcr.io/jaturu/scanners:slim`, which has its vulnerability database built in and is rebuilt nightly. `scripts/scan.sh` runs a command in it.
+Tags come last, so a failed step leaves an untagged digest and no release. Grype comes from `ghcr.io/jaturu/scanners:slim`, which has its vulnerability database built in and is rebuilt nightly. `scripts/scan.sh` runs a command in it.
 
 Go dependencies are also checked by govulncheck in the `test` job, which reports only vulnerabilities in code the program calls.
 
 ## Rescan
 
-`.github/workflows/rescan.yaml` runs every Monday and on demand. It pulls the SBOM attached to each platform of `latest` and scans it again with Grype, so a vulnerability published after the release fails a run. It does not rebuild or pull the image. The report is kept as a run artifact for 30 days.
+`.github/workflows/rescan.yaml` runs every Monday, after every release and on demand. It scans the SBOM attached to each platform of the newest release with current vulnerability data. It also scans the stock base images the README compares against. It does not rebuild or pull the phantasma image.
+
+The run updates the README table, the badge and the [security status](security-status.md) page. A High or Critical finding with a fix opens an issue that closes once a rescan no longer finds it. Findings never fail the run.
+
+To run it locally with Docker and oras:
+
+```bash
+SCANNERS_REF=ghcr.io/jaturu/scanners:slim scripts/rescan.sh /tmp/rescan
+python3 scripts/rescan_status.py /tmp/rescan
+```
 
 ## Find the digest
 
