@@ -7,7 +7,7 @@ A version appears here only after a passing run. A version that is missing has n
 <!-- compat-table: rows are maintained by scripts/record-compat.sh -->
 | phantasma | UniFi OS Server versions that passed |
 | --- | --- |
-| 0.1.0 | 5.1.42 |
+| 0.1.0 | 5.1.42, 6.0.24 |
 
 ## How the table is kept current
 
