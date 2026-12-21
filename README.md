@@ -16,12 +16,12 @@ This is password-based SSO. phantasma holds one UniFi password per person and us
 <!-- security-table:start -->
 | Image | Critical | High | Medium | Low |
 |---|---|---|---|---|
-| **`ghcr.io/jaturu/phantasma:0.1.0`** | **0** | **0** | **0** | **0** |
+| `ghcr.io/jaturu/phantasma:0.1.0` | 0 | 4 | 1 | 1 |
 | **`gcr.io/distroless/static-debian12:nonroot`** | **0** | **0** | **0** | **0** |
-| `alpine:latest` | 0 | 3 | 0 | 0 |
-| `debian:13-slim` | 0 | 28 | 36 | 9 |
+| `alpine:latest` | 0 | 3 | 1 | 0 |
+| `debian:13-slim` | 2 | 20 | 34 | 6 |
 
-Known vulnerabilities for linux/amd64 found by Grype on 2026-12-15. Each CVE counts once. The first row is the whole phantasma image. The other rows are stock base images with no application in them, and the first of those is the base phantasma uses. Rescanned weekly and after every release. [Full findings](docs/security-status.md).
+Known vulnerabilities for linux/amd64 found by Grype on 2026-12-21. Each CVE counts once. The first row is the whole phantasma image. The other rows are stock base images with no application in them, and the first of those is the base phantasma uses. Rescanned weekly and after every release. [Full findings](docs/security-status.md).
 <!-- security-table:end -->
 
 ## Contents
